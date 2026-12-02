@@ -39,8 +39,8 @@ export_image() {
     docker tag "$image_id" "$alias"
     docker save --output "$destination" "$alias"
 }
-declare -A archives
-while read -r reference alias archive extra; do
+declare -A archives=()
+while read -r reference alias archive extra || [[ -n "$reference" ]]; do
     [[ -z "$reference" || "$reference" == \#* ]] && continue
     if [[ -z "$alias" || ! "$archive" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*\.tar$ || -n "$extra" || -v "archives[$archive]" ]]; then
         echo "Invalid or duplicate entry in app-images.conf" >&2
@@ -54,6 +54,14 @@ while read -r reference alias archive extra; do
     fi
     export_image "$reference" "$alias" "disk/container-images/$archive"
 done < /src/app-images.conf
+
+if [[ ${#archives[@]} -eq 0 ]]; then
+    echo "app-images.conf must contain an image" >&2
+    exit 2
+fi
+for archive in "${!archives[@]}"; do
+    [[ -f "disk/container-images/$archive" && -s "disk/container-images/$archive" ]] || { echo "Missing image archive: $archive" >&2; exit 1; }
+done
 
 if [[ ! -f disk/run.d/main ]]; then
     install -D -m 0755 /src/app-disk/run.d/main disk/run.d/main

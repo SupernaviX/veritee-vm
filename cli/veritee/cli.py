@@ -2933,7 +2933,11 @@ def application_image_pull_auth(image: str) -> tuple[str, str]:
     match = re.fullmatch(r"([a-z0-9]{5,50})\.azurecr\.io", host)
     if match is None:
         return "", ""
-    return host, get_acr_access_token(match.group(1))
+    try:
+        return host, get_acr_access_token(match.group(1))
+    except (DeployerException, OSError):
+        log.warning("ACR credentials are unavailable for %s; trying an anonymous pull.", host)
+        return "", ""
 
 
 def slugify_dapp_name(name: str) -> str:
@@ -3274,7 +3278,7 @@ def warn_if_anonymous_dockerhub_pull() -> None:
 def dockerhub_env_secrets() -> Dict[str, str]:
     """Read optional Docker Hub credentials from the environment.
 
-    Returns Earthly secret name → value, empty when the env vars are unset.
+    Returns credential name → value, empty when the env vars are unset.
     The token should be a read-only Docker Hub personal access token, not the
     account password.
     """
@@ -5097,6 +5101,8 @@ def build_base_os_image(
     ] = False,
 ):
     """Build the base Veritee OS image. Use package-dapp-deployable-vm-image to package a DApp."""
+    if not azure_snp:
+        raise typer.BadParameter("pass --azuresnp to select the build target")
     validate_unbound_attestation_build(
         debug=debug,
         allow_unbound_attestation=allow_unbound_attestation,
