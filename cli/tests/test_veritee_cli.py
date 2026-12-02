@@ -93,7 +93,7 @@ class CliRenameTests(unittest.TestCase):
         with mock.patch.object(cli, 'run_native_build') as build:
             result = CliRunner().invoke(cli.app, ['build-base-os-image'])
         self.assertNotEqual(result.exit_code, 0)
-        self.assertIn('--azuresnp', str(result.exception) + result.output)
+        self.assertIn('--azuresnp', unstyle(str(result.exception) + result.output))
         build.assert_not_called()
 
     def test_build_recipes_are_azure_snp_only(self):
