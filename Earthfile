@@ -42,7 +42,6 @@ debian-systemd:
     RUN rm -f /etc/apt/sources.list /etc/apt/sources.list.d/* && \
     printf '%s\n' \
     'deb [check-valid-until=no] https://snapshot.debian.org/archive/debian/20251208T000000Z/ trixie main contrib non-free non-free-firmware' \
-    'deb-src [check-valid-until=no] https://snapshot.debian.org/archive/debian/20251208T000000Z/ trixie main contrib non-free non-free-firmware' \
     'deb [check-valid-until=no] https://snapshot.debian.org/archive/debian/20251208T000000Z/ trixie-backports main contrib non-free non-free-firmware' \
     > /etc/apt/sources.list && \
     apt-get update
@@ -55,16 +54,8 @@ debian-systemd:
         test -s /etc/ssl/certs/ca-certificates.crt && \
         apt-get update
     RUN apt-get install --assume-yes --no-install-recommends \
-        cryptsetup=2:2.7.5-2 libcryptsetup-dev=2:2.7.5-2 \
-        git=1:2.47.3-0+deb13u1 \ 
-        meson=1.7.0-1 \
-        gcc=4:14.2.0-1 \
-        gperf=3.2.1-1 \
-        libcap-dev=1:2.75-10+b1 \
-        libmount-dev=2.41-5 \
-        libssl-dev=3.5.4-1~deb13u1 \
-        python3-jinja2=3.1.6-1 \
-        pkg-config=1.8.1-4 \
+        cryptsetup=2:2.7.5-2 \
+        git=1:2.47.3-0+deb13u1 \
         btrfs-progs=6.14-1 \
         bubblewrap=0.11.0-2 \
         debian-archive-keyring=2025.1 \
