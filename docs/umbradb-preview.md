@@ -7,8 +7,8 @@ test in `scripts/umbradb-preview-local-test/` stay outside the measured disk.
 
 The project uses the shared DApp template's file layout, including its unchanged `run.d/certs/README.md`, so the
 registration protocol can reproduce it from the metadata, Caddyfile and Compose file. It may move back to the umbradb
-repository once the deployment process is settled. Packaging a project from outside `projects/` would need a CLI
-change first: staging copies the repart definitions (`*.conf`) from the project directory's parent.
+repository once the deployment process is settled: `--app-dir` accepts a folder outside this checkout. Registration
+must use the same `--app-dir` as packaging.
 
 ## What is measured where
 

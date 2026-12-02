@@ -1,6 +1,6 @@
 {
     "name": "UmbraDB (preview)",
-    "description": "UmbraDB indexer for Midnight preview, with PostgreSQL, running in a Veritee TEE. The code and module set are measured through the image digest, and the settings through the Compose file; persisted data is not attested, and chain data trusts the configured upstream node.",
+    "description": "UmbraDB indexer for Midnight preview, with PostgreSQL. Persisted data is not attested; chain data trusts the upstream node.",
     "app_container_image": "ghcr.io/midnightntwrk/umbradb-veritee@sha256:533e7ecf05de0b8450b85524e0f4bf5eb10ef550062ad5af9d0cc232c6d98fc9",
     "base_os_image": "temenostest.azurecr.io/temenos/base-os:0.5.3-raw-sev-snp@sha256:b1cbc60dc3377de94dd641d249865f751bbc9c51c505ea2feb5e8f22c31d4027",
     "persist_size": "16G",
