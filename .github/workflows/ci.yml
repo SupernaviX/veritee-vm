@@ -25,6 +25,12 @@ jobs:
       - name: Verify retained signatures, packages and rejection cases
         run: python -m unittest discover -s veritee-os/docker-apt -p 'test_*.py' -v
 
+      - name: Build the pinned mkosi installation test
+        run: docker build --file build/Dockerfile --target docker-apt-install-test --tag veritee-docker-apt-install-test .
+
+      - name: Install and verify the retained Docker packages through mkosi
+        run: docker run --rm --privileged veritee-docker-apt-install-test
+
   os-profiles:
     name: OS release/debug profiles
     runs-on: ubuntu-latest
@@ -235,6 +241,14 @@ jobs:
 
       - name: Run CLI helper tests
         run: python -m unittest discover -s cli/tests -p 'test_cli_helpers.py' -v
+
+      - name: Test optional image publication
+        run: python -m unittest discover -s cli/tests -p 'test_optional_acr.py' -v
+
+      - name: Test native builder and CLI commands
+        run: |
+          python -m unittest discover -s cli/tests -p 'test_build.py' -v
+          python -m unittest discover -s cli/tests -p 'test_veritee_cli.py' -v
 
       - name: Test measured proxy route policy
         run: python -m unittest discover -s cli/tests -p 'test_proxy_policy.py' -v
