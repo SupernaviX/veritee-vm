@@ -45,9 +45,11 @@ Both `db` and `app` have a 60-second stop grace period, so the height in progres
 1. Check the image digest in `metadata.json`. It is pinned to the image published from umbradb's `d2b1a98d`
    (PR #140, with `confidential-token-rpc`); a newer publish run's summary gives the digest to replace it with. The image
    is public on GHCR.
-2. Replace the placeholder hostnames in `run.d/Caddyfile.template`, and the API's in `UMBRADB_PUBLIC_URL` in
-   `run.d/docker-compose.yml`. The first site is the attestation endpoint and the second is the API. Both must
-   resolve to the deployment's public IP. For `azure_vault` TLS, the certificate must cover both.
+2. Check the hostnames in `run.d/Caddyfile.template` and the API's in `UMBRADB_PUBLIC_URL` in
+   `run.d/docker-compose.yml`. They are set to the staging deployment of 2026-12-03:
+   `attestation.preview.umbradb-tee.zkdojo.com` (the first site, the attestation endpoint) and
+   `preview.umbradb-tee.zkdojo.com` (the API). Both must resolve to the deployment's public IP. For `azure_vault` TLS, the certificate must cover both. These files are measured:
+   changing a hostname changes the root hash and needs a new deployment and registration.
 3. Check that the deployment's Warden trusts the pinned `base_os_image` release.
 4. Run the local test with the published image:
 
