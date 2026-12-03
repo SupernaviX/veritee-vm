@@ -34,17 +34,20 @@ must use the same `--app-dir` as packaging.
 - **`caddy`** serves the module API at `/`, with Swagger UI at `/docs`, and the admin endpoints (`/status`,
   `/health/*`) at `/admin/`. `/admin/config` answers 404, as on the umbradb team's own host. The attested proxy
   reaches the API through Caddy's loopback port 8080.
+- **`confidential-token-rpc`** registrations (`POST /confidential-token-rpc/v1/registrations`) carry a holder's
+  secret keys, so the public site answers them 404 and `proxy_allowed_paths` admits them through the
+  attested proxy only. The MetaMask JSON-RPC URLs they hand out are served by the public site.
 
 Both `db` and `app` have a 60-second stop grace period, so the height in progress can finish.
 
 ## Before packaging
 
-1. Check the image digest in `metadata.json`. It is pinned to the image published from umbradb's main at
-   `0d2bff4d` (the merge of PR #129); a newer publish run's summary gives the digest to replace it with. The image
+1. Check the image digest in `metadata.json`. It is pinned to the image published from umbradb's `d2b1a98d`
+   (PR #140, with `confidential-token-rpc`); a newer publish run's summary gives the digest to replace it with. The image
    is public on GHCR.
-2. Replace the placeholder hostnames in `run.d/Caddyfile.template`. The first site is the attestation endpoint and
-   the second is the API. Both must resolve to the deployment's public IP. For `azure_vault` TLS, the certificate
-   must cover both.
+2. Replace the placeholder hostnames in `run.d/Caddyfile.template`, and the API's in `UMBRADB_PUBLIC_URL` in
+   `run.d/docker-compose.yml`. The first site is the attestation endpoint and the second is the API. Both must
+   resolve to the deployment's public IP. For `azure_vault` TLS, the certificate must cover both.
 3. Check that the deployment's Warden trusts the pinned `base_os_image` release.
 4. Run the local test with the published image:
 

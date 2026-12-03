@@ -209,6 +209,8 @@ services:
       UMBRADB_LISTEN_API: 0.0.0.0:8091
       UMBRADB_LISTEN_ADMIN: 0.0.0.0:8081
       UMBRADB_API_DOCS: ui
+      # confidential-token-rpc puts this in the MetaMask URLs it hands out: keep it the Caddyfile's API host.
+      UMBRADB_PUBLIC_URL: https://preview.umbradb.example
     # depends_on orders only `docker compose up`; at a reboot Docker restarts db and app together, and UmbraDB refuses
     # (and stays refused) when its database is not there yet. So wait for PostgreSQL's socket first.
     entrypoint: ["/bin/sh", "-c"]

@@ -30,6 +30,11 @@ preview.umbradb.example {
 		reverse_proxy app:8081
 	}
 
+	# Registrations carry holders' secret keys: only the attested proxy (the :8080 site) may forward them.
+	handle /confidential-token-rpc/v1/registrations {
+		respond 404
+	}
+
 	# The module API, with its docs at /docs (apiDocs: "ui").
 	handle {
 		reverse_proxy {$APP_UPSTREAM}
