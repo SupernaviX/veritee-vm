@@ -4,7 +4,7 @@
 }
 
 # The first site is the attestation endpoint, the second the API: the guest's run hook reads them in this order.
-attestation.preview.umbradb.example {
+attestation.preview.umbradb-tee.zkdojo.com {
 	bind 0.0.0.0
 	root * /srv
 
@@ -17,7 +17,7 @@ attestation.preview.umbradb.example {
 	{{ATTESTATION_TLS}}
 }
 
-preview.umbradb.example {
+preview.umbradb-tee.zkdojo.com {
 	bind 0.0.0.0
 
 	{{APP_TLS}}
