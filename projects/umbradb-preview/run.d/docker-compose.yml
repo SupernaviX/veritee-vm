@@ -194,6 +194,7 @@ services:
 
   # UmbraDB: `umbradb run` on the image's /app/umbradb.config.ts, as the image's uid 10001. The configuration fixes the
   # modules and reads these settings (the list is in the configuration file); they are measured as part of this file.
+  # The image's start.sh exports the database's history before `run`, so a new image continues the existing database.
   app:
     image: dapp:tee
     restart: unless-stopped
@@ -217,7 +218,7 @@ services:
     command:
       - |
         until pg_isready -q -h /var/run/postgresql -U umbradb -d umbradb_preview; do sleep 1; done
-        exec node /app/dist/cli/main.js run --config /app/umbradb.config.ts
+        exec /bin/sh /app/start.sh run --config /app/umbradb.config.ts
     depends_on:
       db:
         condition: service_healthy

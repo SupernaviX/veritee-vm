@@ -28,7 +28,8 @@ must use the same `--app-dir` as packaging.
 - **`rpc-forwarder`** is the same adapter as the indexer project's, for `rpc.preview.midnight.network`. UmbraDB's
   WebSocket client does not use a proxy, so the forwarder answers for the node's name on the internal app network
   and tunnels through the measured egress proxy. TLS still ends at the node.
-- **`app`** waits for PostgreSQL's socket, then runs `umbradb run`. `depends_on` orders only `docker compose up`.
+- **`app`** waits for PostgreSQL's socket, then runs `umbradb run` through the image's `start.sh`, which first exports
+  the database's history so a new image continues the existing database. `depends_on` orders only `docker compose up`.
   After a reboot, Docker restarts `db` and `app` together, and UmbraDB refuses and stays refused (by design) when its
   database is not there yet.
 - **`caddy`** serves the module API at `/`, with Swagger UI at `/docs`, and the admin endpoints (`/status`,
@@ -37,13 +38,16 @@ must use the same `--app-dir` as packaging.
 - **`confidential-token-rpc`** registrations (`POST /confidential-token-rpc/v1/registrations`) carry a holder's
   secret keys, so the public site answers them 404 and `proxy_allowed_paths` admits them through the
   attested proxy only. The MetaMask JSON-RPC URLs they hand out are served by the public site.
+- **Holdings** (`/holdings-rest-api/v1/…`, the cft-client test token by default): opening a session
+  (`POST /holdings-rest-api/v1/sessions/open`) carries a holder's secret keys, so it is proxy-only in the same way.
+  The proxy also admits `sources`, `holdings` and `sessions/close`, which the public site serves too.
 
 Both `db` and `app` have a 60-second stop grace period, so the height in progress can finish.
 
 ## Before packaging
 
-1. Check the image digest in `metadata.json`. It is pinned to the image published from umbradb's `d2b1a98d`
-   (PR #140, with `confidential-token-rpc`); a newer publish run's summary gives the digest to replace it with. The image
+1. Check the image digest in `metadata.json`. It is pinned to the image published from umbradb's `20cb806a`
+   (tag `umbradb-veritee/test-4`, with the holdings modules); a newer publish run's summary gives the digest to replace it with. The image
    is public on GHCR.
 2. Check the hostnames in `run.d/Caddyfile.template` and the API's in `UMBRADB_PUBLIC_URL` in
    `run.d/docker-compose.yml`. They are set to the staging deployment of 2026-12-03:

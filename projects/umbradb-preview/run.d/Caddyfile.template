@@ -35,6 +35,11 @@ preview.umbradb-tee.zkdojo.com {
 		respond 404
 	}
 
+	# Opening a holdings session carries holders' secret keys too: attested proxy only.
+	handle /holdings-rest-api/v1/sessions/open {
+		respond 404
+	}
+
 	# The module API, with its docs at /docs (apiDocs: "ui").
 	handle {
 		reverse_proxy {$APP_UPSTREAM}
