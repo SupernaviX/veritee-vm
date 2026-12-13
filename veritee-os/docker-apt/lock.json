@@ -1,53 +1,53 @@
 {
   "version": 1,
-  "snapshot_date": "2026-11-11",
+  "snapshot_date": "2026-12-11",
   "upstream": {
     "url": "https://download.docker.com/linux/ubuntu/",
-    "suite": "jammy",
+    "suite": "resolute",
     "index_path": "stable/binary-amd64/Packages.gz",
     "signing_key_fingerprint": "9DC858229FC7DD38854AE2D88D81803C0EBFCD88",
     "keyring_sha256": "a09e26b72228e330d55bf134b8eaca57365ef44bf70b8e27c5f55ea87a8b05e2"
   },
   "metadata_sha256": {
-    "InRelease": "6c9959ba04a613bd690ef19b6273bbb3b2081eb5e8284185da0a33d0eea87182",
-    "Packages.gz": "46766b196e12f22c2741e8fcb0718f189b831326721d5f323301a53fed26a77d"
+    "InRelease": "3efa3a3769447b10f7e457b4dce72a42b7e24cb3274040e94ad9b5a418c75ba3",
+    "Packages.gz": "93a90939ed798b392db5516ec55ee0e2585650554d88e129daacacd7ba143ebc"
   },
   "packages": [
     {
       "name": "containerd.io",
-      "version": "2.2.1-1~ubuntu.22.04~jammy",
+      "version": "2.4.3-1~ubuntu.26.04~resolute",
       "architecture": "amd64",
-      "filename": "containerd.io_2.2.1-1~ubuntu.22.04~jammy_amd64.deb",
-      "upstream_path": "dists/jammy/pool/stable/amd64/containerd.io_2.2.1-1~ubuntu.22.04~jammy_amd64.deb",
-      "sha256": "340edaa90ba979ab05a7900c2aeb99a118eaa94e35dc2efd876648f93d6cc10d",
-      "size": 23383772
+      "filename": "containerd.io_2.4.3-1~ubuntu.26.04~resolute_amd64.deb",
+      "upstream_path": "dists/resolute/pool/stable/amd64/containerd.io_2.4.3-1~ubuntu.26.04~resolute_amd64.deb",
+      "sha256": "55be999058a5fa8b5864d46bdc3c8be91fc38aaa76daac97733b2cc85cb0bb4b",
+      "size": 23316280
     },
     {
       "name": "docker-ce",
-      "version": "5:29.2.1-1~ubuntu.22.04~jammy",
+      "version": "5:29.10.2-1~ubuntu.26.04~resolute",
       "architecture": "amd64",
-      "filename": "docker-ce_29.2.1-1~ubuntu.22.04~jammy_amd64.deb",
-      "upstream_path": "dists/jammy/pool/stable/amd64/docker-ce_29.2.1-1~ubuntu.22.04~jammy_amd64.deb",
-      "sha256": "547dc4e79e84332250cb8cef30b1c9d24ac42fc830523f764d8bfd2a33e79014",
-      "size": 22491572
+      "filename": "docker-ce_29.10.2-1~ubuntu.26.04~resolute_amd64.deb",
+      "upstream_path": "dists/resolute/pool/stable/amd64/docker-ce_29.10.2-1~ubuntu.26.04~resolute_amd64.deb",
+      "sha256": "82328d5c5afa300948b5618985289ff1e4eb75649b5450f96c24cb5c1918961b",
+      "size": 25016260
     },
     {
       "name": "docker-ce-cli",
-      "version": "5:29.2.1-1~ubuntu.22.04~jammy",
+      "version": "5:29.10.2-1~ubuntu.26.04~resolute",
       "architecture": "amd64",
-      "filename": "docker-ce-cli_29.2.1-1~ubuntu.22.04~jammy_amd64.deb",
-      "upstream_path": "dists/jammy/pool/stable/amd64/docker-ce-cli_29.2.1-1~ubuntu.22.04~jammy_amd64.deb",
-      "sha256": "2b9f434123cf025908ca7ce54ca6ee7b6f8622890e160b1bf2930352ca40802c",
-      "size": 16313784
+      "filename": "docker-ce-cli_29.10.2-1~ubuntu.26.04~resolute_amd64.deb",
+      "upstream_path": "dists/resolute/pool/stable/amd64/docker-ce-cli_29.10.2-1~ubuntu.26.04~resolute_amd64.deb",
+      "sha256": "f36f02441bb0e0f32e96a8cc7fb342ad079911242c7cd2d59d1aa7e3990a6d05",
+      "size": 8624812
     },
     {
       "name": "docker-compose-plugin",
-      "version": "5.0.2-1~ubuntu.22.04~jammy",
+      "version": "5.8.1-1~ubuntu.26.04~resolute",
       "architecture": "amd64",
-      "filename": "docker-compose-plugin_5.0.2-1~ubuntu.22.04~jammy_amd64.deb",
-      "upstream_path": "dists/jammy/pool/stable/amd64/docker-compose-plugin_5.0.2-1~ubuntu.22.04~jammy_amd64.deb",
-      "sha256": "3a02f99456db41f7d5f63f07cd1f40cc03b29b1e02d2f169d2bf2cb0edc93c84",
-      "size": 7721136
+      "filename": "docker-compose-plugin_5.8.1-1~ubuntu.26.04~resolute_amd64.deb",
+      "upstream_path": "dists/resolute/pool/stable/amd64/docker-compose-plugin_5.8.1-1~ubuntu.26.04~resolute_amd64.deb",
+      "sha256": "c15670304afafe04c69459d8f1be629fbc398607d53fe8db4938af663ebf3210",
+      "size": 8496572
     }
   ]
 }

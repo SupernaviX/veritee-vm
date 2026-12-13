@@ -47,7 +47,8 @@ class DockerPackageTests(unittest.TestCase):
         directory = self.copy_inputs()
         release = directory / "InRelease"
         original = release.read_bytes()
-        changed = original.replace(b"Suite: jammy", b"Suite: changed", 1)
+        suite = f"Suite: {self.lock['upstream']['suite']}\n".encode()
+        changed = original.replace(suite, b"Suite: changed\n", 1)
         self.assertNotEqual(original, changed)
         release.write_bytes(changed)
         self.lock["metadata_sha256"]["InRelease"] = verify.sha256(release)

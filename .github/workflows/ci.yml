@@ -31,6 +31,12 @@ jobs:
       - name: Install and verify the retained Docker packages through mkosi
         run: docker run --rm --privileged veritee-docker-apt-install-test
 
+      - name: Check the vendored runtime in the Debian app-disk builder
+        run: |
+          docker build --file build/Dockerfile --target app-disk-builder --tag veritee-app-disk-builder .
+          docker run --rm --network none --entrypoint containerd veritee-app-disk-builder --version
+          docker run --rm --network none --entrypoint docker veritee-app-disk-builder compose version
+
   os-profiles:
     name: OS release/debug profiles
     runs-on: ubuntu-latest
