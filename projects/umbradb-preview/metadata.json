@@ -1,6 +1,6 @@
 {
     "name": "UmbraDB (preview)",
-    "description": "UmbraDB indexer for Midnight preview, with PostgreSQL. Persisted data is not attested; chain data trusts the upstream node, and a new database starts from the umbradb host's newest snapshot.",
+    "description": "UmbraDB Midnight preview indexer, seeded from a snapshot. Persisted data is not attested; chain data trusts the upstream node.",
     "app_container_image": "ghcr.io/midnightntwrk/umbradb-veritee@sha256:de39b32c030d4ab00d91fc1e2586a4e2cdb86d9c29876a5d650ae1784db84743",
     "base_os_image": "temenostest.azurecr.io/veritee/base-os:0.5.4-raw-sev-snp@sha256:a22a65355298a9f3d6dabbc677e10761476e4a68cd0a274abe0910a2e671cda4",
     "base_os_version": "0.5.4-raw-sev-snp",
