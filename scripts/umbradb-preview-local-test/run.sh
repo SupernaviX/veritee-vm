@@ -4,6 +4,7 @@
 #
 #   scripts/umbradb-preview-local-test/run.sh up       build the image, start the stack on a new scratch directory
 #   scripts/umbradb-preview-local-test/run.sh check    the API, docs and admin endpoints through Caddy, and the stored height
+#   scripts/umbradb-preview-local-test/run.sh restore  snapshot-restore's outcome (its done file) and its log
 #   scripts/umbradb-preview-local-test/run.sh logs     follow the logs
 #   scripts/umbradb-preview-local-test/run.sh down     stop the stack and delete its scratch directory and volumes
 #
@@ -66,6 +67,14 @@ case ${1:-} in
     echo "== attested-proxy hop (loopback :${UMBRADB_TEST_PROXY_PORT:-18080} -> Caddy -> app)"
     curl -fsS -o /dev/null -w '%{http_code}\n' "http://127.0.0.1:${UMBRADB_TEST_PROXY_PORT:-18080}/openapi.json"
     ;;
+  restore)
+    scratch
+    echo "== snapshot-restore log"; compose logs --no-log-prefix snapshot-restore | tail -40
+    # Both directories are 0700 and owned by the containers' users (uid 70 and 10001): read them from a container.
+    docker run --rm --user 0 -v "$UMBRADB_SCRATCH/persist:/persist:ro" --entrypoint sh "$UMBRADB_IMAGE" -c '
+      echo "== done file"; cat /persist/snapshot/done 2>/dev/null && echo || echo "(not yet)"
+      echo "== disk"; du -sh /persist/postgres /persist/snapshot'
+    ;;
   logs) scratch; compose logs -f --tail=100 ;;
   down)
     scratch
@@ -74,5 +83,5 @@ case ${1:-} in
     docker run --rm --user 0 -v "$UMBRADB_SCRATCH:/scratch" --entrypoint rm "$UMBRADB_IMAGE" -rf /scratch/persist
     rm -rf "$UMBRADB_SCRATCH" "$STATE"
     ;;
-  *) sed -n '2,11p' "$0" >&2; exit 2 ;;
+  *) sed -n '2,12p' "$0" >&2; exit 2 ;;
 esac
