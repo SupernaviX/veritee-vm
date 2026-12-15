@@ -1,7 +1,10 @@
 # Local run of projects/umbradb-preview/run.d/docker-compose.yml (run.sh), with what only the VM has replaced:
 # - the persistent disk and Caddy's generated configuration come from a scratch directory ($UMBRADB_SCRATCH);
 # - the measured egress proxy is egress-proxy.py, allowing metadata.json's outbound destinations (the node and the
-#   snapshot hosts), on a network of its own with internet access;
+#   snapshot hosts). It is the only container with internet access. snapshot-restore and rpc-forwarder have no DNS or
+#   route out, as on the VM, and reach it as egress-proxy on proxy-hop, an internal network of its own (on
+#   constrained-app it would resolve the node's name to rpc-forwarder's alias, as the guest's proxy, which asks its own
+#   DNS server, does not);
 # - guest-attestation (it needs the VM's TPM) does not run;
 # - images are local tags, and Caddy listens on loopback ports only.
 services:
@@ -26,7 +29,7 @@ services:
     volumes:
       - ${UMBRADB_SCRATCH}/persist/snapshot:/snapshot
     networks:
-      local-egress: {}
+      proxy-hop: {}
 
   app:
     image: ${UMBRADB_IMAGE}
@@ -45,7 +48,8 @@ services:
     volumes:
       - ${EGRESS_PROXY_SCRIPT}:/egress-proxy.py:ro
     networks:
-      local-egress:
+      local-egress: {}
+      proxy-hop:
         aliases: [egress-proxy]
 
   rpc-forwarder:
@@ -53,7 +57,7 @@ services:
     extra_hosts: !reset []
     depends_on: [egress-proxy]
     networks:
-      local-egress: {}
+      proxy-hop: {}
 
   caddy:
     image: ${CADDY_IMAGE}
@@ -68,3 +72,6 @@ services:
 networks:
   local-egress:
     driver: bridge
+  proxy-hop:
+    driver: bridge
+    internal: true

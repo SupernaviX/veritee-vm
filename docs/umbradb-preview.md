@@ -53,16 +53,14 @@ Both `db` and `app` have a 60-second stop grace period, so the height in progres
 
 ## Before packaging
 
-1. Check the image digest in `metadata.json`. It is pinned to the image published from umbradb's `b3c8deb4`
-   (tag `umbradb-veritee/test-5`, publish run of 2026-12-14): the holdings modules, `holdings-passport`,
-   `holdings-evm-rpc`, `/app/restore-snapshot.mjs` for `snapshot-restore`, and a configuration that loads every module
-   the current snapshots name. A newer publish run's summary gives the digest to replace it with. The image is public
-   on GHCR.
+1. Check the image digest in `metadata.json`. It must be an image published from umbradb's `deploy/veritee` (the
+   `umbradb-veritee/*` tags; the publish run's summary gives the digest) that has `/app/restore-snapshot.mjs` and a
+   configuration loading every module the current snapshots name. The image is public on GHCR.
 2. Check the hostnames in `run.d/Caddyfile.template` and the API's in `UMBRADB_PUBLIC_URL` in
-   `run.d/docker-compose.yml`. They are set to the staging deployment of 2026-12-03:
-   `attestation.preview.umbradb-tee.zkdojo.com` (the first site, the attestation endpoint) and
-   `preview.umbradb-tee.zkdojo.com` (the API). Both must resolve to the deployment's public IP. For `azure_vault` TLS, the certificate must cover both. These files are measured:
-   changing a hostname changes the root hash and needs a new deployment and registration.
+   `run.d/docker-compose.yml`. They are `attestation.preview.umbradb-tee.zkdojo.com` (the first site, the
+   attestation endpoint) and `preview.umbradb-tee.zkdojo.com` (the API). Both must resolve to the deployment's public
+   IP. For `azure_vault` TLS, the certificate must cover both. These files are measured: changing a hostname changes
+   the root hash and needs a new deployment and registration.
 3. Check that the deployment's Warden trusts the pinned `base_os_image` release.
 4. Run the local test with the published image:
 
@@ -75,15 +73,16 @@ Both `db` and `app` have a 60-second stop grace period, so the height in progres
 
    The test replaces only what needs the VM:
    - a scratch directory stands in for the persistent disk;
-   - `egress-proxy.py` stands in for the egress proxy and allows only the node;
+   - `egress-proxy.py` stands in for the egress proxy and allows only `metadata.json`'s `outbound`. It is the only
+     container with internet access: `snapshot-restore` and `rpc-forwarder` have no DNS or route out, as on the VM;
    - Python stands in for the guest-attestation image under the forwarder;
    - guest-attestation itself does not run.
 
 ## Packaging
 
-`metadata.json` sets `persist_size` to 16G. On 2026-12-01, the umbradb team's preview database, caught up at height
-355,791 with the same modules, was 1.45 GB. One instance uses about 1 GB of memory for UmbraDB, plus PostgreSQL's,
-so `Standard_DC4ads_v5` leaves ample room.
+`metadata.json` sets `persist_size` to 16G: preview's restored database is about 3 GB, and the decompressed
+snapshot shares the disk during a restore. One instance uses about 1 GB of memory for UmbraDB, plus PostgreSQL's, so
+`Standard_DC4ads_v5` leaves ample room.
 
 ```sh
 veritee package-dapp-deployable-vm-image --app-dir projects/umbradb-preview \
@@ -102,8 +101,8 @@ A new deployment's database starts from the umbradb host's newest preview snapsh
    the download's SHA-256 against the index's, and runs `umbradb restore`. The restore checks the chain's identity, the
    block at the snapshot's height and the ledger state root against the node.
 3. It writes `done` in that directory, whatever the outcome. `app` waits for it. Every outcome but `restored` leaves
-   the database empty, so `app` syncs from 0, as before. A reboot during the restore rolls the transaction back and
-   leaves no `done` file. The next boot's `docker compose up` runs it again.
+   the database empty, so `app` syncs from 0. A reboot during the restore rolls the transaction back and leaves no
+   `done` file. The next boot's `docker compose up` runs it again.
 
 `app` does not `depends_on` the restore: `docker compose up -d` would then block the guest's run hook for the whole
 restore. The two snapshot hosts are in `metadata.json`'s `outbound`; `snapshot-restore` sets `HTTPS_PROXY` and
@@ -112,26 +111,14 @@ restore. The two snapshot hosts are in `metadata.json`'s `outbound`; `snapshot-r
 The image must load every module the snapshot's history names. Snapshot and image versions are coupled through that
 history: when the umbradb host adds a module, publish an image that loads it before the next deployment.
 
-The local test runs this against the real snapshot. `run.sh restore` shows the outcome, the log and the disk use.
-On 2026-12-11, with an image built from those changes on `origin/main`, the local test gave these results:
+The local test runs this against the real snapshot; `run.sh restore` shows the outcome, the log and the disk use.
+For preview, the download and decompression take about 20 s and the restore under 2 minutes; the database is about
+3 GB, and `app` then resumes from the snapshot's height with every module continuing its revisions. A rerun with
+`done` present does nothing; without `done`, on a database that is not empty, it writes `existing-database`.
 
-- **Restore.** The preview snapshot at height 489,549 (360 MB, 2.6 GB decompressed) downloaded and decompressed in
-  9 s and restored in 43 s. The database was 2.1 GB.
-- **After the restore.** `app` resumed from 489,550 at about 600 heights a minute, with every module continuing the
-  snapshot's revisions. `holdings-passport` continued from 457,230 and `holdings-evm-rpc` from 482,750, the umbradb
-  host's heights; this was checked again with the configuration that runs them, on `sg/holdings-token-metadata`.
-- **Reruns.** A rerun with `done` present did nothing. Without `done`, on a database that was not empty, it wrote
-  `existing-database`.
-- **Interruption.** A restore stopped mid-transaction left an empty database and no `done`; the next
-  `docker compose up` restored it.
-
-On 2026-12-14 the published `test-5` image (the pinned digest) was run the same way. The preview snapshot at
-532,720 (390 MB) downloaded in 20 s and restored in 93 s; `done` said `restored`. The database was 3.1 GB. `app`
-resumed from 532,721 with every module running and none stopped, the holdings modules from the host's heights, and
-`run.sh check` passed. Every path in `proxy_allowed_paths` is in the API's OpenAPI document.
-
-At that ratio, Preprod's 4.6 GB snapshot is about 33 GB decompressed. During its restore, that file and the restored
-database share the disk. A Preprod project needs a `persist_size` of about 100G; this has not been measured.
+Preprod's snapshot is about 4.6 GB compressed and, at preview's ratio, about 33 GB decompressed. During its restore,
+that file and the restored database share the disk, so a Preprod project needs a `persist_size` of about 100G. This
+has not been measured.
 
 ## Readiness
 
