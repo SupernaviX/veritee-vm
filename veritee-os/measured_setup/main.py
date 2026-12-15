@@ -1,3 +1,4 @@
+import argparse
 import os
 import json
 import subprocess
@@ -15,6 +16,9 @@ from proxy_policy import PROXY_POLICY_PATH, install_proxy_policy, validate_proxy
 
 SHA256_DIGEST_SIZE = hashlib.sha256().digest_size
 ZERO_DIGEST = bytes(SHA256_DIGEST_SIZE)
+BOOT_OPTIONS_PCR = 12
+EFI_VARIABLES_DIR = Path("/sys/firmware/efi/efivars")
+SYSTEMD_OPTIONS_VARIABLE = "SystemdOptions-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f"
 ALLOW_PCR15_FAILURE_ENV = "TEMENOS_ALLOW_PCR15_FAILURE"
 HOST_APP_PROXY_URL = "http://127.0.0.1:18080"
 PLATFORM_PROXY_URL = "http://127.0.0.1:18081"
@@ -65,6 +69,23 @@ def read_pcr(pcr_index: int) -> bytes:
         raise ValueError(f"Could not parse PCR {pcr_index} from tpm2_pcrread output")
 
     return bytes.fromhex(match.group(1))
+
+
+def require_clean_boot_options() -> None:
+    if not EFI_VARIABLES_DIR.is_mount():
+        raise RuntimeError("Cannot check EFI boot options without mounted efivarfs")
+
+    try:
+        (EFI_VARIABLES_DIR / SYSTEMD_OPTIONS_VARIABLE).lstat()
+    except FileNotFoundError:
+        pass
+    else:
+        raise RuntimeError("SystemdOptions EFI variable is present. Refusing to start the DApp.")
+
+    # The Azure UKI measures external kernel command-line options into PCR 12.
+    if read_pcr(BOOT_OPTIONS_PCR) != ZERO_DIGEST:
+        raise RuntimeError("SHA-256 PCR 12 has an unexpected value. Refusing to start the DApp.")
+
 
 def tpm_extend_pcr(pcr_index: int, hash: bytes) -> None:
     """
@@ -261,10 +282,13 @@ def proxy_environment(proxy_url: str) -> dict[str, str]:
 
 PCR_INDEX = 15
 
-def main():
+def main(*, debug: bool = False):
     # /run is cleared on boot; also discard a policy from an earlier setup retry.
     # Attestation can still start for diagnostics when setup fails, with no routes.
     PROXY_POLICY_PATH.unlink(missing_ok=True)
+    if not debug:
+        require_clean_boot_options()
+
     uuid_app_partition = get_partition_uuid("/dev/disk/by-partlabel/app")
     uuid_app_verity_hash_partition = get_partition_uuid("/dev/disk/by-partlabel/app-verity")
     hash_value = uuid_app_partition.bytes + uuid_app_verity_hash_partition.bytes
@@ -323,4 +347,6 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--debug", action="store_true")
+    main(debug=parser.parse_args().debug)
