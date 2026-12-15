@@ -160,6 +160,7 @@ resource "null_resource" "vhd_upload" {
 
   provisioner "local-exec" {
     command = <<EOT
+      set -e
       az storage blob upload \
         --account-name ${azurerm_storage_account.temen_os_sa.name} \
         --container-name ${azurerm_storage_container.temen_os_container.name} \
