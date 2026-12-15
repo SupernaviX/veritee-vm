@@ -98,7 +98,8 @@ veritee destroy-vm --resource-group <resource-group>
 The command refuses untagged resource groups and asks for confirmation. In
 non-interactive environments, pass `--yes`. For `azure_vault` deployments it
 removes the VM identity's role on the external Key Vault, but never deletes the
-vault.
+vault. A role already removed (by an earlier, interrupted teardown, say) is
+skipped, so the teardown continues.
 
 The entire deployment resource group, including its uploaded VHD, is deleted by
 default. To retain the measured image explicitly:
