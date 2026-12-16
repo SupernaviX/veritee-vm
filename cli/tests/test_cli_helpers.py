@@ -1141,15 +1141,43 @@ class AzureDeploymentInventoryTests(unittest.TestCase):
             "run_checked",
             side_effect=[
                 SimpleNamespace(stdout="/subscriptions/sub/vaults/temenos-demo-vault\n"),
+                SimpleNamespace(stdout="/subscriptions/sub/vaults/temenos-demo-vault/roleAssignments/a\n"),
                 SimpleNamespace(stdout=""),
             ],
         ) as run:
-            cli.remove_external_keyvault_role_assignment(group, "sub")
+            removed = cli.remove_external_keyvault_role_assignment(group, "sub")
 
-        delete_command = run.call_args_list[1].args[0]
+        self.assertTrue(removed)
+        list_command = run.call_args_list[1].args[0]
+        self.assertEqual(list_command[:4], ["az", "role", "assignment", "list"])
+        self.assertIn("[?principalId=='principal-id'].id", list_command)
+        delete_command = run.call_args_list[2].args[0]
         self.assertIn("--assignee", delete_command)
         self.assertNotIn("--assignee-object-id", delete_command)
         self.assertEqual(delete_command[delete_command.index("--assignee") + 1], "principal-id")
+
+    def test_keyvault_role_cleanup_skips_a_grant_already_removed(self):
+        group = self._resource_group()
+        group["tags"].update(
+            {
+                "temenos_tls_mode": "azure_vault",
+                "temenos_tls_keyvault_name": "temenos-demo-vault",
+                "temenos_vm_principal_id": "principal-id",
+            }
+        )
+        with mock.patch.object(
+            cli,
+            "run_checked",
+            side_effect=[
+                SimpleNamespace(stdout="/subscriptions/sub/vaults/temenos-demo-vault\n"),
+                SimpleNamespace(stdout="\n"),
+            ],
+        ) as run:
+            removed = cli.remove_external_keyvault_role_assignment(group, "sub")
+
+        self.assertFalse(removed)
+        self.assertEqual(run.call_count, 2)
+        self.assertFalse(any("delete" in call.args[0] for call in run.call_args_list))
 
     def test_resource_group_delete_uses_no_wait_and_polls(self):
         with (

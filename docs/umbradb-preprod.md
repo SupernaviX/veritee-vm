@@ -59,9 +59,6 @@ The local test, with the pinned image, the snapshot at height 3,847,562 and a de
   the node sends. Catching up 8,799 blocks took 13 minutes and 26,421 calls in about 2,350 messages.
 - **Memory:** about 1 GB for UmbraDB and 0.7 GB for PostgreSQL.
 
-`holdings-passport` and `holdings-evm-rpc` are not in this snapshot, so they start at the height after it and have no
-earlier activity. `holdings-oz-cft` starts at 3,762,640.
-
 ## Local test
 
 `scripts/umbradb-preprod-local-test/run.sh` has the preview test's commands. It uses its own Compose project and ports

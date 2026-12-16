@@ -269,6 +269,19 @@ identity Blob Data access, and creates the `temenos-inventory` container. Later
 deploy and destroy commands discover the account by its Azure tag. Set
 `VERITEE_INVENTORY_STORAGE_ACCOUNT` only to override that discovery.
 
+The VHD upload and visibility check use Azure CLI's default account-key
+authentication. To use your Azure login for both blob operations, set
+`AZURE_STORAGE_AUTH_MODE=login` on your deployment command.
+
+```bash
+AZURE_STORAGE_AUTH_MODE=login veritee create-vm --azuresnp
+```
+
+In login mode, the signed-in identity needs blob read and write access on the
+VHD storage account created for the deployment. An inherited
+`Storage Blob Data Contributor` assignment can provide that access.
+See [Azure CLI storage authentication](https://learn.microsoft.com/en-us/azure/storage/blobs/authorize-data-operations-cli).
+
 `create-vm` prompts for the Azure resource group, location, VM name, and Compute
 Gallery name. For a non-interactive deployment, provide all four values:
 
