@@ -4180,10 +4180,11 @@ def azure_operator(subscription_id: str) -> dict[str, str]:
 def remove_external_keyvault_role_assignment(
     resource_group: dict,
     subscription_id: str,
-) -> None:
+) -> bool:
+    """Remove the VM identity's Key Vault Secrets User grant; return whether one was removed."""
     tags = resource_group_tags(resource_group)
     if tags.get("temenos_tls_mode") != "azure_vault":
-        return
+        return False
 
     vault_name = tags.get("temenos_tls_keyvault_name", "").strip()
     vm_name = tags.get("temenos_vm_name", "").strip()
@@ -4236,6 +4237,35 @@ def remove_external_keyvault_role_assignment(
     if not vault_id:
         raise DeployerException(f"Could not resolve Azure Key Vault {vault_name}")
 
+    # A grant already gone (removed by an earlier teardown, or with the identity) leaves nothing to remove, and
+    # `az role assignment delete` fails on it with "No matched assignments": look first, so teardown can continue.
+    # Filtering on principalId in the query needs no Graph lookup of the (possibly deleted) identity.
+    existing = run_checked(
+        [
+            "az",
+            "role",
+            "assignment",
+            "list",
+            "--scope",
+            vault_id,
+            "--role",
+            "Key Vault Secrets User",
+            "--subscription",
+            subscription_id,
+            "--query",
+            f"[?principalId=='{principal_id}'].id",
+            "--output",
+            "tsv",
+        ]
+    )
+    if not existing.stdout.strip():
+        log.info(
+            "VM identity %s has no Key Vault Secrets User access on %s; nothing to remove",
+            principal_id,
+            vault_name,
+        )
+        return False
+
     run_checked(
         [
             "az",
@@ -4255,6 +4285,7 @@ def remove_external_keyvault_role_assignment(
         ]
     )
     log.info("Removed VM identity access from external Key Vault %s", vault_name)
+    return True
 
 
 def preserve_deployment_vhd(
@@ -6765,8 +6796,7 @@ def destroy_vm(
     )
 
     print_phase("CLEAN UP EXTERNAL ACCESS", 3, 4)
-    remove_external_keyvault_role_assignment(selected, subscription_id)
-    if tags.get("temenos_tls_mode") == "azure_vault":
+    if remove_external_keyvault_role_assignment(selected, subscription_id):
         log.info(
             color_text(
                 " ✓ Removed the VM identity's external Key Vault access.",
