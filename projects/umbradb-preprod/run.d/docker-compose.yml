@@ -1,0 +1,454 @@
+# UmbraDB's settings, which snapshot-restore and app share (umbradb.config.ts in the image lists them). They are measured
+# as part of this file.
+x-umbradb-environment: &umbradb-environment
+  UMBRADB_NETWORK: preprod
+  # UMBRADB_NODE_URL holds an API key, so it is not here: node-url receives it, and both services read it from /node/url.
+  # The db service's socket, with peer authentication as the umbradb role; no password.
+  UMBRADB_DB_HOST: /var/run/postgresql
+  UMBRADB_DB_USER: umbradb
+  UMBRADB_DB_NAME: umbradb_preprod
+
+services:
+  guest-attestation:
+    # Collect boot and TLS evidence for Caddy to serve from /srv.
+    image: guest-attestation
+    restart: "no"
+    env_file:
+      - ./.guest-attestation.env
+    volumes:
+      - static_attestation:/srv
+      - /root/application_disk_root_hash:/application_disk_root_hash
+    devices:
+      - /dev/tpmrm0:/dev/tpmrm0
+    networks:
+      - constrained-attestation
+
+  # Prepares the directories of PostgreSQL, snapshot-restore and node-url on the persistent disk (not measured, not
+  # attested).
+  persist-init:
+    image: dapp:tee
+    restart: "no"
+    # A one-shot step: not UmbraDB, so not the image's UmbraDB healthcheck.
+    healthcheck:
+      disable: true
+    user: "0:0"
+    network_mode: "none"
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -eu
+        mkdir -p /persist/postgres /persist/snapshot /persist/node
+        chown 70:70 /persist/postgres
+        chmod 0700 /persist/postgres
+        chown 10001:10001 /persist/snapshot /persist/node
+        chmod 0700 /persist/snapshot /persist/node
+    volumes:
+      - /mnt/persist/umbradb:/persist
+
+  # PostgreSQL 18 from the same image as the app (an application disk embeds one application image). No network:
+  # it listens only on a socket in the pg_socket volume, which the app shares, with peer authentication.
+  db:
+    image: dapp:tee
+    restart: unless-stopped
+    # The image's postgres user (Alpine).
+    user: "70:70"
+    network_mode: "none"
+    depends_on:
+      persist-init:
+        condition: service_completed_successfully
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -eu
+        export PGDATA=/persist/postgres
+        if [ ! -s "$$PGDATA/PG_VERSION" ]; then
+            initdb --username=postgres --auth-local=peer --auth-host=reject --encoding=UTF8 \
+                --locale-provider=builtin --builtin-locale=C.UTF-8
+        fi
+        # Ensure the role and database on a private socket before the shared one exists, so the app never sees a
+        # half-made database (and an interrupted first start is finished on the next).
+        mkdir -p /tmp/pg-init
+        pg_ctl -w -o "-c listen_addresses='' -k /tmp/pg-init" start
+        psql -h /tmp/pg-init -U postgres -d postgres -v ON_ERROR_STOP=1 -q <<'SQL'
+        SELECT 'CREATE ROLE umbradb' WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'umbradb') \gexec
+        -- As provision.sh: CREATEROLE lets UmbraDB create its module roles.
+        ALTER ROLE umbradb LOGIN CREATEROLE;
+        SELECT 'CREATE DATABASE umbradb_preprod OWNER umbradb'
+            WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'umbradb_preprod') \gexec
+        SQL
+        pg_ctl -w -m fast stop
+        exec postgres -c listen_addresses='' -k /var/run/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "/var/run/postgresql", "-U", "postgres", "-d", "umbradb_preprod"]
+      interval: 5s
+      timeout: 5s
+      retries: 60
+    stop_grace_period: 60s
+    volumes:
+      - /mnt/persist/umbradb:/persist
+      - pg_socket:/var/run/postgresql
+
+  # Answers for rpc.midnight-preprod.blockfrost.io on the app's network and tunnels each connection to it through the
+  # measured egress proxy; TLS stays end to end between UmbraDB and the node.
+  rpc-forwarder:
+    image: guest-attestation
+    restart: unless-stopped
+    user: "10001:10001"
+    entrypoint: ["python3", "-u", "-c"]
+    command:
+      - |
+        import asyncio
+        import contextlib
+        import logging
+
+        DESTINATION = "rpc.midnight-preprod.blockfrost.io:443"
+        PROXY_HOST = "egress-proxy"
+        PROXY_PORT = 18080
+        CONNECT_TIMEOUT = 15
+        MAX_CONNECTIONS = 16
+        active_connections = 0
+
+        async def relay(reader, writer):
+            while data := await reader.read(65536):
+                writer.write(data)
+                await writer.drain()
+
+        async def handle_connection(reader, writer):
+            global active_connections
+            if active_connections >= MAX_CONNECTIONS:
+                writer.close()
+                await writer.wait_closed()
+                return
+            active_connections += 1
+            upstream_writer = None
+            tasks = []
+            try:
+                upstream_reader, upstream_writer = await asyncio.wait_for(
+                    asyncio.open_connection(PROXY_HOST, PROXY_PORT, limit=8192),
+                    CONNECT_TIMEOUT,
+                )
+                upstream_writer.write(
+                    f"CONNECT {DESTINATION} HTTP/1.1\r\nHost: {DESTINATION}\r\n\r\n".encode("ascii")
+                )
+                await upstream_writer.drain()
+                headers = await asyncio.wait_for(
+                    upstream_reader.readuntil(b"\r\n\r\n"), CONNECT_TIMEOUT
+                )
+                status = headers.split(b"\r\n", 1)[0].split()
+                if len(headers) > 8192 or len(status) < 2 or status[1] != b"200":
+                    raise ConnectionError("Measured egress proxy refused the RPC tunnel")
+                logging.info("RPC tunnel established through measured egress")
+                tasks = [
+                    asyncio.create_task(relay(reader, upstream_writer)),
+                    asyncio.create_task(relay(upstream_reader, writer)),
+                ]
+                await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            except (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError,
+                    asyncio.LimitOverrunError) as error:
+                logging.warning("RPC tunnel failed: %s", type(error).__name__)
+            finally:
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+                for connection in (writer, upstream_writer):
+                    if connection is not None:
+                        connection.close()
+                        with contextlib.suppress(OSError):
+                            await connection.wait_closed()
+                active_connections -= 1
+
+        async def main():
+            server = await asyncio.start_server(handle_connection, "0.0.0.0", 443)
+            logging.info("RPC forwarder ready; only %s is reachable", DESTINATION)
+            async with server:
+                await server.serve_forever()
+
+        logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+        asyncio.run(main())
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    extra_hosts:
+      - "egress-proxy:172.30.255.1"
+    networks:
+      constrained-app:
+        aliases:
+          - rpc.midnight-preprod.blockfrost.io
+
+  # Receives the node's URL, which holds an API key, from the operator after the deployment is registered
+  # (scripts/umbradb-preprod-node-url.py), and keeps it on the persistent disk, so a reboot does not need it again.
+  # Caddy forwards /ops/node-url to it from the attested proxy only. The message is signed for OPERATOR_PUBLIC_KEY over a
+  # nonce used once. A URL is kept only if it is on NODE_HOST (the host that the measured egress allows) and the node
+  # accepts a WebSocket with it: with a wrong one, snapshot-restore would fail, and app would sync from 0.
+  node-url:
+    image: guest-attestation
+    restart: unless-stopped
+    user: "10001:10001"
+    entrypoint: ["python3", "-B", "-u", "-c"]
+    command:
+      - |
+        import base64
+        import http.client
+        import http.server
+        import json
+        import os
+        import re
+        import secrets
+        import threading
+        import urllib.parse
+
+        from cryptography.exceptions import InvalidSignature
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+        NODE_HOST = os.environ["NODE_HOST"]
+        OPERATOR = Ed25519PublicKey.from_public_bytes(bytes.fromhex(os.environ["OPERATOR_PUBLIC_KEY"]))
+        URL_FILE = "/node/url"
+        lock = threading.Lock()
+        nonce = secrets.token_hex(32)
+
+        class Refused(Exception):
+            """The reason is sent to the client: never put the URL in it."""
+
+        def check(url):
+            if not isinstance(url, str) or not re.fullmatch(r"[!-~]{1,2048}", url):
+                raise Refused("the URL is not plain text")
+            parts = urllib.parse.urlsplit(url)
+            if parts.scheme != "wss" or parts.netloc != NODE_HOST or parts.fragment:
+                raise Refused("the URL is not on wss://" + NODE_HOST)
+            # Through rpc-forwarder, as UmbraDB connects.
+            connection = http.client.HTTPSConnection(NODE_HOST, timeout=15)
+            try:
+                connection.request("GET", (parts.path or "/") + ("?" + parts.query if parts.query else ""), headers={
+                    "Connection": "Upgrade",
+                    "Upgrade": "websocket",
+                    "Sec-WebSocket-Version": "13",
+                    "Sec-WebSocket-Key": base64.b64encode(secrets.token_bytes(16)).decode(),
+                })
+                status = connection.getresponse().status
+            except (OSError, http.client.HTTPException) as error:
+                raise Refused("the node could not be reached: " + type(error).__name__) from None
+            finally:
+                connection.close()
+            if status != 101:
+                raise Refused(f"the node refused the URL: HTTP {status}")
+
+        def receive(body):
+            global nonce
+            try:
+                message = json.loads(body)
+                signed = message["payload"].encode()
+                OPERATOR.verify(base64.b64decode(message["signature"], validate=True), signed)
+                payload = json.loads(signed)
+                version, used, url = payload["version"], payload["nonce"], payload["url"]
+            except (InvalidSignature, ValueError, KeyError, TypeError, AttributeError):
+                raise Refused("not a message signed by the operator") from None
+            if version != 1 or used != nonce:
+                raise Refused("the nonce was used or is not this one")
+            nonce = secrets.token_hex(32)
+            check(url)
+            with open(os.open(URL_FILE + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as stream:
+                stream.write(url)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(URL_FILE + ".new", URL_FILE)
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            timeout = 20
+
+            def log_message(self, *args):
+                pass
+
+            def reply(self, status, value):
+                body = json.dumps(value).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self):
+                self.reply(200, {"nonce": nonce, "configured": os.path.exists(URL_FILE)})
+
+            def do_POST(self):
+                try:
+                    length = int(self.headers.get("Content-Length", "0"))
+                    if not 0 < length <= 8192:
+                        raise Refused("the body is empty or too long")
+                    body = self.rfile.read(length)
+                    with lock:
+                        receive(body)
+                except (Refused, ValueError) as error:
+                    print("refused:", error, flush=True)
+                    self.reply(400, {"error": str(error)})
+                else:
+                    print("the node's URL was accepted", flush=True)
+                    self.reply(202, {"accepted": True})
+
+        http.server.ThreadingHTTPServer(("0.0.0.0", 8090), Handler).serve_forever()
+    environment:
+      NODE_HOST: rpc.midnight-preprod.blockfrost.io
+      OPERATOR_PUBLIC_KEY: "b301fa2d4ca7f7aa56489710798f891fac0b3e7696bcaee63aed66ace2dc7773"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      persist-init:
+        condition: service_completed_successfully
+      rpc-forwarder:
+        condition: service_started
+    volumes:
+      - /mnt/persist/umbradb/node:/node
+    networks:
+      - constrained-app
+
+  # A new database's first state: the newest preprod snapshot from the umbradb host, restored by the image's
+  # restore-snapshot.mjs (`umbradb restore`, checked against the node). It writes /snapshot/done whatever happens, and
+  # leaves the database empty when it does not restore, so app then syncs from 0. A database that is not empty is left
+  # as it is. It runs at each boot, through `docker compose up`, and does nothing once done is there. It waits for the
+  # node's URL, which the restore's checks need.
+  snapshot-restore:
+    image: dapp:tee
+    restart: "no"
+    healthcheck:
+      disable: true
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        trap 'exit 0' TERM INT
+        if [ ! -e /snapshot/done ]; then
+            [ -s /node/url ] || echo "waiting for the node's URL"
+            until [ -s /node/url ]; do sleep 2; done
+        fi
+        UMBRADB_NODE_URL="$$(cat /node/url)"
+        export UMBRADB_NODE_URL
+        exec node /app/restore-snapshot.mjs
+    environment:
+      <<: *umbradb-environment
+      # The index names the newest snapshot of each network with its SHA-256 and a signed download link.
+      UMBRADB_SNAPSHOT_INDEX: https://snapshots.umbradb.zkdojo.com/snapshots.json
+      UMBRADB_SNAPSHOT_DIR: /snapshot
+      # The index and the download go through the measured egress proxy (metadata.json's outbound); the node through
+      # rpc-forwarder, as for app.
+      HTTPS_PROXY: http://egress-proxy:18080
+    extra_hosts:
+      - "egress-proxy:172.30.255.1"
+    depends_on:
+      persist-init:
+        condition: service_completed_successfully
+      db:
+        condition: service_healthy
+      rpc-forwarder:
+        condition: service_started
+    volumes:
+      - pg_socket:/var/run/postgresql
+      - /mnt/persist/umbradb/snapshot:/snapshot
+      - /mnt/persist/umbradb/node:/node:ro
+    networks:
+      - constrained-app
+
+  caddy:
+    image: caddy
+    restart: unless-stopped
+    environment:
+      # The module API's port (umbradb.config.ts listen.api), for HTTPS and attested requests.
+      APP_UPSTREAM: "app:8091"
+    extra_hosts:
+      - "attestation:host-gateway"
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+      # The host attestation server reaches the private app through Caddy.
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./Caddyfile.generated:/etc/caddy/Caddyfile:ro
+      - ${TEMENOS_TLS_CERTS_DIR:-./certs}:/certs:ro
+      - static_attestation:/srv
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      internet-access: {}
+      constrained-attestation:
+        # Bind the control API to this private network.
+        aliases:
+          - caddy-in-constrained-attestation-generator-network
+      constrained-app: {}
+
+  # UmbraDB: `umbradb run` on the image's /app/umbradb.config.ts, as the image's uid 10001. The configuration fixes the
+  # modules and reads these settings (the list is in the configuration file); they are measured as part of this file.
+  # The image's start.sh exports the database's history before `run`, so a new image continues the existing database.
+  app:
+    image: dapp:tee
+    restart: unless-stopped
+    environment:
+      <<: *umbradb-environment
+      # Caddy serves the API at / (APP_UPSTREAM) and the admin endpoints at /admin/ (Caddyfile.template).
+      UMBRADB_LISTEN_API: 0.0.0.0:8091
+      UMBRADB_LISTEN_ADMIN: 0.0.0.0:8081
+      UMBRADB_API_DOCS: ui
+      # holdings-evm-rpc puts this in the MetaMask RPC URLs it hands out: keep it the Caddyfile's API host.
+      UMBRADB_PUBLIC_URL: https://preprod.umbradb-tee.zkdojo.com
+    # depends_on orders only `docker compose up`; at a reboot Docker restarts db and app together, and UmbraDB refuses
+    # (and stays refused) when its database is not there yet. So wait for snapshot-restore's done file, then for
+    # PostgreSQL's socket. (Not depends_on snapshot-restore: `docker compose up` would wait for the whole restore.)
+    # UmbraDB stops for good when the node refuses its URL, and the VM has no shell. So a URL received again, the same or
+    # another, ends this container, and Docker starts it with the new one.
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        trap 'exit 0' TERM INT
+        [ -e /snapshot/done ] || echo "waiting for the node's URL and snapshot-restore"
+        until [ -s /node/url ] && [ -e /snapshot/done ]; do sleep 2; done
+        until pg_isready -q -h /var/run/postgresql -U umbradb -d umbradb_preprod; do sleep 1; done
+        received="$$(stat -c '%i %Y' /node/url)"
+        UMBRADB_NODE_URL="$$(cat /node/url)"
+        export UMBRADB_NODE_URL
+        /bin/sh /app/start.sh run --config /app/umbradb.config.ts &
+        umbradb=$$!
+        trap 'kill -TERM "$$umbradb" 2>/dev/null' TERM INT
+        while kill -0 "$$umbradb" 2>/dev/null; do
+            if [ "$$(stat -c '%i %Y' /node/url)" != "$$received" ]; then
+                echo "the node's URL was received again: restarting"
+                kill -TERM "$$umbradb"
+                break
+            fi
+            sleep 5 &
+            wait $$!
+        done
+        wait "$$umbradb"
+    depends_on:
+      db:
+        condition: service_healthy
+      rpc-forwarder:
+        condition: service_started
+    # SIGTERM lets the height in progress finish.
+    stop_grace_period: 60s
+    volumes:
+      - pg_socket:/var/run/postgresql
+      - /mnt/persist/umbradb/snapshot:/snapshot:ro
+      - /mnt/persist/umbradb/node:/node:ro
+    networks:
+      - constrained-app
+
+volumes:
+  caddy_data:
+  caddy_config:
+  static_attestation:
+  pg_socket:
+
+networks:
+  # Only Caddy is on a network with internet access.
+  internet-access:
+    driver: bridge
+  # guest-attestation and Caddy.
+  constrained-attestation:
+    driver: bridge
+    internal: true
+  # Caddy, the app and the RPC forwarder; the node is reached only through the measured egress proxy.
+  constrained-app:
+    driver: bridge
+    internal: true
