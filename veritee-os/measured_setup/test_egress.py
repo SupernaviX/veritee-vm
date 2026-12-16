@@ -655,7 +655,11 @@ class StaticFirewallTests(unittest.TestCase):
             source for line in recipe.splitlines() if line.startswith("COPY ")
             for source in shlex.split(line)[1:-1] if source.startswith("veritee-os/measured_setup/")
         }
-        self.assertEqual(sources, {"veritee-os/measured_setup/main.py", "veritee-os/measured_setup/egress.py"})
+        self.assertEqual(sources, {
+            "veritee-os/measured_setup/main.py",
+            "veritee-os/measured_setup/app_disk.py",
+            "veritee-os/measured_setup/egress.py",
+        })
 
     def test_compose_files_do_not_give_dapps_a_routable_egress_bridge(self):
         compose_files = sorted(
