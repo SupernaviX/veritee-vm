@@ -5,7 +5,7 @@
 #   scripts/umbradb-preprod-local-test/run.sh up       build the image, start the stack on a new scratch directory
 #   scripts/umbradb-preprod-local-test/run.sh check    the API, docs and admin endpoints through Caddy, and the stored height
 #   scripts/umbradb-preprod-local-test/run.sh node     send the node's URL (umbradb-preprod-node-url.py send's options)
-#   scripts/umbradb-preprod-local-test/run.sh restore  snapshot-restore's outcome (its done file) and its log
+#   scripts/umbradb-preprod-local-test/run.sh restore  the snapshot restore's outcome (its done file) and its log
 #   scripts/umbradb-preprod-local-test/run.sh logs     follow the logs
 #   scripts/umbradb-preprod-local-test/run.sh down     stop the stack and delete its scratch directory and volumes
 #
@@ -77,7 +77,7 @@ case ${1:-} in
     ;;
   restore)
     scratch
-    echo "== snapshot-restore log"; compose logs --no-log-prefix snapshot-restore | tail -40
+    echo "== restore log"; compose logs --no-log-prefix app | { grep -E '^(restore-snapshot|umbradb restore)' || true; } | tail -40
     # Both directories are 0700 and owned by the containers' users (uid 70 and 10001): read them from a container.
     docker run --rm --user 0 -v "$UMBRADB_SCRATCH/persist:/persist:ro" --entrypoint sh "$UMBRADB_IMAGE" -c '
       echo "== done file"; cat /persist/snapshot/done 2>/dev/null && echo || echo "(not yet)"

@@ -19,7 +19,7 @@ URL can come from Key Vault.
   the Compose file, over a nonce used once.
 - It keeps a URL only if it is `wss://` on the measured host and the node accepts a WebSocket with it. A wrong URL or
   key is refused with the reason, and nothing changes.
-- `snapshot-restore` and `app` wait for the URL, so nothing is restored or synced before it is sent.
+- `app` waits for the URL, so nothing is restored or synced before it is sent.
 - The URL is in `/mnt/persist/umbradb/node/url`, so a reboot does not need it again. That disk is not encrypted yet, so
   the operators can read the key; that is accepted.
 
