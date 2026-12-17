@@ -89,8 +89,9 @@ Package the project as usual. Approve each `vault/name` pair when deploying.
 veritee create-vm --azuresnp --startup-secret my-app-secrets/node-api-key
 ```
 
-The VM identity gets read access to those secrets. Veritee fetches the latest
-values at boot and mounts each as a read-only file in the Compose `app` service
+The VM identity gets read access to those secrets. Veritee checks that the
+runtime directory is on tmpfs, then fetches the latest values at boot.
+It mounts each as a read-only file in the Compose `app` service
 under `/run/secrets/<name>`. A failed fetch stops startup. Azure and the vault
 admins are trusted with the values.
 

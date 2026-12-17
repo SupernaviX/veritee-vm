@@ -70,16 +70,26 @@ class StartupSecretsTests(unittest.TestCase):
         self.assertEqual(calls[3].args[1], {"Authorization": "Bearer fixture-token"})
 
     def test_failed_or_unpublished_values_leave_no_runtime_files(self):
-        with tempfile.TemporaryDirectory() as scratch:
+        with tempfile.TemporaryDirectory(dir="/dev/shm") as scratch:
             directory = Path(scratch) / "secrets"
             with mock.patch.object(secrets, "fetch_for_boot", side_effect=RuntimeError("denied")):
                 with self.assertRaisesRegex(RuntimeError, "denied"):
                     secrets.install_for_boot(CONFIG, directory)
             self.assertFalse(directory.exists())
 
+    def test_refuses_to_fetch_values_for_a_disk_backed_directory(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            directory = Path(scratch) / "secrets"
+            with mock.patch.object(secrets.subprocess, "check_output", return_value="ext2/ext3\n"), \
+                    mock.patch.object(secrets, "fetch_for_boot") as fetch:
+                with self.assertRaisesRegex(RuntimeError, "require a tmpfs"):
+                    secrets.install_for_boot(CONFIG, directory)
+            fetch.assert_not_called()
+            self.assertFalse(directory.exists())
+
     def test_values_are_private_read_only_and_refetched_after_a_reboot(self):
         for value in ("initial", "rotated"):
-            with self.subTest(value=value), tempfile.TemporaryDirectory() as scratch:
+            with self.subTest(value=value), tempfile.TemporaryDirectory(dir="/dev/shm") as scratch:
                 directory = Path(scratch) / "secrets"
                 with mock.patch.object(secrets, "fetch_for_boot", return_value={
                     "node-token": value,
@@ -92,7 +102,10 @@ class StartupSecretsTests(unittest.TestCase):
                 self.assertEqual((directory / "backup-key").read_bytes(), b"file\n")
                 override = json.loads(secrets.write_compose_override(CONFIG, directory).read_bytes())
                 self.assertEqual(set(override["services"]), {"app"})
-                self.assertEqual(override["secrets"]["veritee-startup-node-token"]["file"], str(directory / "node-token"))
+                mount = override["services"]["app"]["volumes"][0]
+                self.assertEqual(mount["source"], str(directory / "node-token"))
+                self.assertEqual(mount["target"], "/run/secrets/node-token")
+                self.assertTrue(mount["read_only"])
                 self.assertNotIn(value, json.dumps(override))
 
     def test_retry_handles_role_propagation_and_fails_closed_for_missing_secret(self):

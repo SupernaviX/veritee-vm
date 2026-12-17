@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import time
@@ -175,13 +176,20 @@ def fetch_for_boot(config, *, retry_seconds=120):
 
 
 def install_for_boot(config, directory=RUNTIME_DIR):
+    directory.parent.mkdir(parents=True, exist_ok=True)
+    storage = directory if directory.exists() else directory.parent
+    filesystem = subprocess.check_output(
+        ["/usr/bin/stat", "-f", "-c", "%T", "--", str(storage)],
+        text=True,
+    ).strip()
+    if filesystem != "tmpfs":
+        raise RuntimeError("Startup secret files require a tmpfs runtime directory")
     if directory.is_dir():
         # A previous attempt in this boot published the complete set atomically.
         verify_approval(config, timeout=10)
         return
 
     values = fetch_for_boot(config)
-    directory.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix=".startup-secrets-", dir=directory.parent) as scratch:
         for name, value in values.items():
             path = Path(scratch) / name
@@ -193,17 +201,19 @@ def install_for_boot(config, directory=RUNTIME_DIR):
 
 
 def write_compose_override(config, directory=RUNTIME_DIR):
-    secrets = {
-        f"veritee-startup-{name}": {"file": str(directory / name)}
-        for name in config["secret_names"]
-    }
     mounts = [
-        {"source": f"veritee-startup-{name}", "target": name}
+        {
+            "type": "bind",
+            "source": str(directory / name),
+            "target": f"/run/secrets/{name}",
+            "read_only": True,
+            "bind": {"create_host_path": False},
+        }
         for name in config["secret_names"]
     ]
     override = directory.parent / "startup-secrets.compose.json"
     override.write_text(
-        json.dumps({"secrets": secrets, "services": {"app": {"secrets": mounts}}}),
+        json.dumps({"services": {"app": {"volumes": mounts}}}),
         encoding="utf-8",
     )
     return override
@@ -217,7 +227,7 @@ def main():
         override = write_compose_override(config)
     except RuntimeError as error:
         sys.exit(f"Startup secret setup failed: {error}")
-    except (OSError, ValueError):
+    except (OSError, ValueError, subprocess.CalledProcessError):
         sys.exit("Startup secret setup failed. Check the deployment approval and Key Vault configuration.")
 
     compose_files = os.environ.get("COMPOSE_FILE", "docker-compose.yml")
