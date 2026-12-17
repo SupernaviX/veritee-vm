@@ -13,6 +13,7 @@ from typer.testing import CliRunner
 
 from veritee import cli
 from veritee import packaging_validation as validation
+from veritee import startup_secrets
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -38,6 +39,30 @@ class PackagingValidationTests(unittest.TestCase):
     def write_metadata(self):
         (self.app / "metadata.json").write_text(json.dumps(self.metadata) + "\n")
 
+    def test_startup_secret_declaration_replays_with_packaged_metadata(self):
+        self.metadata["startup_secrets"] = {
+            "provider": "azure_key_vault", "vault_name": "app-vault",
+            "secret_names": ["node-token"],
+        }
+        self.write_metadata()
+        self.check()
+        with cli.prepared_app_build_source(self.app, tls_mode="internal", tls_keyvault_name=None) as (staged, metadata):
+            first = Path(staged)
+            self.assertIn({"host": "app-vault.vault.azure.net", "ports": [443]}, metadata["platform_outbound"])
+            self.assertEqual(metadata["outbound"], [])
+            inputs = {path: (first / path).read_bytes() for path in (
+                "metadata.json", "run.d/main", "run.d/.veritee-main", "run.d/.veritee-startup-secrets.json",
+            )}
+        # Warden starts from its template and overrides the same submitted bytes.
+        replay = self.directory / "replay"
+        shutil.copytree(ROOT / "examples/dapp", replay)
+        (replay / "metadata.json").write_bytes(inputs["metadata.json"])
+        for path in (cli.DAPP_CADDYFILE_TEMPLATE, cli.DAPP_DOCKER_COMPOSE):
+            (replay / path).write_bytes((self.app / path).read_bytes())
+        with cli.prepared_app_build_source(replay, tls_mode="internal", tls_keyvault_name=None) as (staged, _):
+            for path, data in inputs.items():
+                self.assertEqual((Path(staged) / path).read_bytes(), data)
+        self.assertFalse((self.app / "run.d/main").exists())
     def check(self, **kwargs):
         return cli.validate_dapp_packaging(
             self.app, self.metadata, tls_mode="internal", tls_keyvault_name=None,
@@ -331,7 +356,55 @@ class PackagingValidationTests(unittest.TestCase):
         subscription.assert_not_called()
         conversion.assert_not_called()
 
+    def test_create_vm_confirms_the_packaged_vault_and_names_before_deployment(self):
+        self.metadata["startup_secrets"] = {
+            "provider": "azure_key_vault",
+            "vault_name": "app-vault",
+            "secret_names": ["node-token", "backup-key"],
+        }
+        self.write_metadata()
+        self.snapshot().parent.rename(self.directory / cli.DAPP_OUTPUT_DIR)
+
+        class ContinueDeployment(Exception):
+            pass
+
+        cases = [
+            (True, False, True, ContinueDeployment),
+            (True, False, False, cli.typer.Abort),
+            (False, False, False, cli.typer.BadParameter),
+            (False, True, False, ContinueDeployment),
+        ]
+        for interactive, approved, answer, expected in cases:
+            with (
+                self.subTest(interactive=interactive, approved=approved, answer=answer),
+                mock.patch.object(cli, "repo_root_from_cwd", return_value=self.directory),
+                mock.patch.object(cli.sys.stdin, "isatty", return_value=interactive),
+                mock.patch.object(cli.typer, "echo") as echo,
+                mock.patch.object(cli.typer, "confirm", return_value=answer) as confirm,
+                mock.patch.object(
+                    cli, "resolve_optional_deployment_attestation_domain", side_effect=ContinueDeployment,
+                ) as proceed,
+                mock.patch.object(cli, "require_azure_subscription_id") as subscription,
+                self.assertRaises(expected),
+            ):
+                cli.create_vm(azure_snp=True, approve_startup_secrets=approved)
+            self.assertEqual(echo.call_args_list, [
+                mock.call("Startup secret grants for app-vault"),
+                mock.call("  backup-key"),
+                mock.call("  node-token"),
+            ])
+            self.assertEqual(confirm.call_count, int(interactive and not approved))
+            self.assertEqual(proceed.call_count, int(expected is ContinueDeployment))
+            subscription.assert_not_called()
+
     def test_packaging_records_the_frozen_inputs_next_to_outputs_and_never_embeds_certs(self):
+        config = {
+            "provider": "azure_key_vault",
+            "vault_name": "app-vault",
+            "secret_names": ["node-token"],
+        }
+        self.metadata["startup_secrets"] = config
+        self.write_metadata()
         selected = {"os_key": "e" * 64, "network": "preprod", "registry_address": "f" * 64,
             "entry": {"release_version": "0.5.3", "pcr4": "d" * 64},
             "manifest": json.dumps({"publication": {"reference": self.metadata["base_os_image"]}})}
@@ -347,6 +420,9 @@ class PackagingValidationTests(unittest.TestCase):
             events.append("build")
             staged = Path(command[command.index("--app-dir") + 1])
             self.assertFalse((staged / "run.d/certs").exists())
+            launcher_config = staged / "run.d" / startup_secrets.CONFIG_FILE
+            self.assertEqual(json.loads(launcher_config.read_bytes()), config)
+            self.assertTrue((staged / "run.d" / startup_secrets.SHARED_LAUNCHER).exists())
             output = self.directory / cli.DAPP_OUTPUT_DIR
             output.mkdir()
             (output / "pcrs.json").write_text(json.dumps({"application_root_hash": "c" * 64, "measurements": {"4": "d" * 64}}))
@@ -376,6 +452,7 @@ class PackagingValidationTests(unittest.TestCase):
         snapshot = validation.verify_snapshot(metadata_file, self.app, "internal")
         self.assertEqual(snapshot["application_root_hash"], "c" * 64)
         self.assertFalse(any("certs" in p for p in snapshot["source"]["files"]))
+        self.assertNotIn(f"run.d/{startup_secrets.CONFIG_FILE}", snapshot["source"]["files"])
         self.assertTrue(certificate.is_file())
         self.assertIn(validation.SNAPSHOT_FILE, cli.deployable_vm_push_artifacts())
 

@@ -183,6 +183,8 @@ that check fail even when the image digest matches.
   variables and DApp TLS modes.
 - [Project configuration](docs/project-configuration.md): app port, hostnames
   and the internal proxy connection of a DApp project.
+- Load Azure Key Vault secrets before app startup with the
+  [setup guide and example](docs/startup-secrets.md).
 - [OS release approval](docs/os-release-approval.md): how approved base OS
   releases are published, signed and resolved.
 - [VM inventory](docs/vm-inventory.md): the immutable deployment inventory

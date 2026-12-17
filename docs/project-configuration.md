@@ -68,6 +68,12 @@ Package and register with the same project files. Keep operator notes, test
 harnesses and documentation under `docs/` or elsewhere outside the project;
 files placed inside a project can change its measured application root.
 
+## Startup secrets
+
+Use `metadata.json` to declare which Azure Key Vault secrets the app needs
+before startup. The deployment approves the packaged list, and the app reads
+the values from `/run/secrets/`. [Setup guide and example](startup-secrets.md)
+
 When updating a Warden's bundled VM checkout to this layout, its
 `run_deployer_app_disk` template argument in `src/routes/os.rs` must change from
 `projects/dapp` to `examples/dapp`, alongside the bundled VM revision pin. Its

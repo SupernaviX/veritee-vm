@@ -8,6 +8,7 @@ from typing import Any
 
 import yaml
 
+from veritee import startup_secrets
 from veritee.proxy_policy import validate_proxy_allowed_paths
 
 OUTBOUND_POLICY_VERSION = 2
@@ -511,6 +512,16 @@ def prepare_shipped_metadata(
     if tls_mode == "azure_vault":
         required_platform_hosts.append(f"{effective_vault}.vault.azure.net")
 
+    if startup_secrets.FIELD in shipped:
+        try:
+            config = startup_secrets.parse_config(shipped)
+        except ValueError as error:
+            raise OutboundPolicyError(str(error)) from error
+        if config["vault_name"] == effective_vault:
+            raise OutboundPolicyError("startup_secrets requires a separate app secret store from the TLS Key Vault")
+        shipped[startup_secrets.FIELD] = config
+        required_platform_hosts.append(f"{config['vault_name']}.vault.azure.net")
+
     if "platform_outbound" in shipped:
         if existing_version != OUTBOUND_POLICY_VERSION:
             raise OutboundPolicyError(
@@ -529,7 +540,7 @@ def prepare_shipped_metadata(
             entry["ports"] != [443] for entry in platform_outbound
         ):
             raise OutboundPolicyError(
-                "platform_outbound does not match the required attestation/TLS destinations"
+                "platform_outbound does not match the required attestation/TLS or startup secret destinations"
             )
     else:
         authored_platform = [

@@ -1,0 +1,12 @@
+{
+  "name": "Startup secrets demo",
+  "description": "Reports readiness after reading a startup secret.",
+  "app_container_image": "docker.io/library/busybox:1.37.0@sha256:aa0fa572d0630601cc88d8f42cd617c4703cef2448bef4a1dbfdcd7c64c39e8a",
+  "base_os_image": "SET_APPROVED_BASE_OS_IMAGE",
+  "outbound": [],
+  "startup_secrets": {
+    "provider": "azure_key_vault",
+    "vault_name": "my-app-secrets",
+    "secret_names": ["demo-token"]
+  }
+}
