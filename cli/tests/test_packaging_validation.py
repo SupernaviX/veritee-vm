@@ -398,6 +398,13 @@ class PackagingValidationTests(unittest.TestCase):
             subscription.assert_not_called()
 
     def test_packaging_records_the_frozen_inputs_next_to_outputs_and_never_embeds_certs(self):
+        config = {
+            "provider": "azure_key_vault",
+            "vault_name": "app-vault",
+            "secret_names": ["node-token"],
+        }
+        self.metadata["startup_secrets"] = config
+        self.write_metadata()
         selected = {"os_key": "e" * 64, "network": "preprod", "registry_address": "f" * 64,
             "entry": {"release_version": "0.5.3", "pcr4": "d" * 64},
             "manifest": json.dumps({"publication": {"reference": self.metadata["base_os_image"]}})}
@@ -413,6 +420,9 @@ class PackagingValidationTests(unittest.TestCase):
             events.append("build")
             staged = Path(command[command.index("--app-dir") + 1])
             self.assertFalse((staged / "run.d/certs").exists())
+            launcher_config = staged / "run.d" / startup_secrets.CONFIG_FILE
+            self.assertEqual(json.loads(launcher_config.read_bytes()), config)
+            self.assertTrue((staged / "run.d" / startup_secrets.SHARED_LAUNCHER).exists())
             output = self.directory / cli.DAPP_OUTPUT_DIR
             output.mkdir()
             (output / "pcrs.json").write_text(json.dumps({"application_root_hash": "c" * 64, "measurements": {"4": "d" * 64}}))
@@ -442,6 +452,7 @@ class PackagingValidationTests(unittest.TestCase):
         snapshot = validation.verify_snapshot(metadata_file, self.app, "internal")
         self.assertEqual(snapshot["application_root_hash"], "c" * 64)
         self.assertFalse(any("certs" in p for p in snapshot["source"]["files"]))
+        self.assertNotIn(f"run.d/{startup_secrets.CONFIG_FILE}", snapshot["source"]["files"])
         self.assertTrue(certificate.is_file())
         self.assertIn(validation.SNAPSHOT_FILE, cli.deployable_vm_push_artifacts())
 

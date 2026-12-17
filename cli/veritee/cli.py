@@ -2087,6 +2087,7 @@ def prepared_app_build_source(
     tls_keyvault_name: Optional[str],
     app_container_image: Optional[str] = None,
     allow_warden_egress_profile: bool = False,
+    expected_source: Optional[dict] = None,
 ) -> Iterator[tuple[str, dict]]:
     """Stage an app source tree with its normalized, measured egress policy."""
     source_dir = resolve_app_source_dir(app_dir)
@@ -2134,6 +2135,11 @@ def prepared_app_build_source(
         shutil.copytree(
             source_dir, staged_dir, symlinks=True, ignore=exclude_unmeasured_paths
         )
+        if expected_source is not None and (
+            pack_validation.source_tree(source_dir) != expected_source
+            or pack_validation.source_tree(staged_dir) != expected_source
+        ):
+            raise DeployerException("App source changed while staging; retry with stable inputs")
         config = shipped_metadata.get(startup_secrets.FIELD)
         if config is not None:
             try:
@@ -5572,16 +5578,10 @@ def package_dapp_deployable_vm_image(
         tls_mode=tls_mode,
         tls_keyvault_name=tls_keyvault_name,
         allow_warden_egress_profile=allow_warden_egress_profile,
+        expected_source=validation["source"],
     ) as (build_app_dir, shipped_metadata):
-        if pack_validation.source_tree(app_dir_path) != validation["source"]:
-            raise DeployerException("App source changed during packaging preflight; retry with stable inputs")
-        staged_source = pack_validation.source_tree(Path(build_app_dir))
-        expected_files = dict(validation["source"]["files"])
-        expected_files[APP_METADATA_FILE] = pack_validation.file_hash(Path(build_app_dir) / APP_METADATA_FILE)
-        if (staged_source["files"] != expected_files
-                or staged_source["directories"] != validation["source"]["directories"]
-                or shipped_metadata != validation["shipped_metadata"]):
-            raise DeployerException("App source changed while staging; retry with stable inputs")
+        if shipped_metadata != validation["shipped_metadata"]:
+            raise DeployerException("App metadata changed while staging; retry with stable inputs")
         preflight_check_build_inputs(
             EXTEND_OS_ACTION,
             {
