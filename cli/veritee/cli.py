@@ -6,6 +6,7 @@ import ssl
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from enum import Enum
+from fnmatch import fnmatchcase
 from functools import wraps
 from inspect import signature
 from pathlib import Path
@@ -35,6 +36,7 @@ from veritee.outbound import (
 )
 from veritee.proxy_policy import validate_proxy_allowed_paths
 from veritee import build as native_build
+from veritee import startup_secrets
 from veritee.http_helpers import ResolvedHttpsConnection
 
 from cryptography.exceptions import InvalidSignature
@@ -2086,6 +2088,7 @@ def prepared_app_build_source(
     tls_keyvault_name: Optional[str],
     app_container_image: Optional[str] = None,
     allow_warden_egress_profile: bool = False,
+    expected_source: Optional[dict] = None,
 ) -> Iterator[tuple[str, dict]]:
     """Stage an app source tree with its normalized, measured egress policy."""
     source_dir = resolve_app_source_dir(app_dir)
@@ -2133,6 +2136,19 @@ def prepared_app_build_source(
         shutil.copytree(
             source_dir, staged_dir, symlinks=True, ignore=exclude_unmeasured_paths
         )
+        if expected_source is not None and (
+            pack_validation.source_tree(source_dir) != expected_source
+            or pack_validation.source_tree(staged_dir) != expected_source
+        ):
+            raise DeployerException("App source changed while staging; retry with stable inputs")
+        config = shipped_metadata.get(startup_secrets.FIELD)
+        if config is not None:
+            try:
+                startup_secrets.stage_launcher(
+                    staged_dir / "run.d", repository / "veritee-os/app-disk/run.d/main", config,
+                )
+            except ValueError as error:
+                raise DeployerException(str(error)) from error
         staged_metadata_path = write_app_metadata(staged_dir, shipped_metadata)
         os.utime(staged_metadata_path, (0, 0))
         yield str(staged_dir.relative_to(repository)), shipped_metadata
@@ -4177,6 +4193,137 @@ def azure_operator(subscription_id: str) -> dict[str, str]:
     }
 
 
+def confirm_startup_secret_access(config: dict, approved: bool) -> None:
+    typer.echo(f"Startup secret grants for {config['vault_name']}")
+    for name in config["secret_names"]:
+        typer.echo(f"  {name}")
+    if approved:
+        return
+    if not sys.stdin.isatty():
+        raise typer.BadParameter(
+            "--approve-startup-secrets is required for a non-interactive deployment with startup secrets"
+        )
+    if not typer.confirm("Grant the VM read access to these secrets?", default=False):
+        raise typer.Abort()
+
+
+def resolve_startup_secret_vault(name: str, subscription_id: str) -> str:
+    result = run_checked([
+        "az", "keyvault", "show", "--name", name, "--subscription", subscription_id,
+        "--query", "{id:id,rbac:properties.enableRbacAuthorization}", "--output", "json",
+    ])
+    vault = parse_azure_json(result, "checking the startup secret Key Vault")
+    if not isinstance(vault, dict) or vault.get("rbac") is not True:
+        raise DeployerException(f"The startup secret Key Vault {name} must use Azure RBAC")
+    vault_id = str(vault.get("id") or "")
+    if not (
+        vault_id.lower().startswith(f"/subscriptions/{subscription_id.lower()}/")
+        and vault_id.lower().endswith(f"/providers/microsoft.keyvault/vaults/{name}")
+    ):
+        raise DeployerException(f"Could not resolve Azure Key Vault {name}")
+    return vault_id
+
+
+def check_startup_secret_grants(vault_id: str, secret_names: list[str], subscription_id: str) -> None:
+    action = "Microsoft.Authorization/roleAssignments/write"
+    for name in secret_names:
+        scope = f"{vault_id}/secrets/{name}"
+        try:
+            secret = run_checked([
+                "az", "rest", "--method", "get", "--url", f"{scope}?api-version=2024-11-01",
+                "--subscription", subscription_id, "--query", "id", "--output", "tsv",
+            ])
+        except DeployerSubProcessException as error:
+            raise DeployerException(
+                f"Could not check startup secret {name!r}. Check that it exists and that "
+                f"your Azure login can read its resource metadata.\n{error}"
+            ) from error
+        if secret.stdout.strip().lower() != scope.lower():
+            raise DeployerException(f"Azure did not confirm the requested startup secret {name!r}")
+
+        result = run_checked([
+            "az", "rest", "--method", "get", "--url",
+            f"{scope}/providers/Microsoft.Authorization/permissions?api-version=2022-04-01",
+            "--subscription", subscription_id, "--output", "json",
+        ])
+        permissions = parse_azure_json(result, f"checking role assignment permissions for {name!r}")
+        if not isinstance(permissions, dict) or not isinstance(permissions.get("value"), list):
+            raise DeployerException(f"Azure returned invalid permissions for startup secret {name!r}")
+
+        # An exclusion applies only to its own role's actions.
+        if any(
+            any(fnmatchcase(action.lower(), pattern.lower()) for pattern in grant.get("actions", []))
+            and not any(fnmatchcase(action.lower(), pattern.lower()) for pattern in grant.get("notActions", []))
+            for grant in permissions["value"]
+        ):
+            continue
+        if permissions.get("nextLink"):
+            log.warning("Azure returned a partial permission list for startup secret %r", name)
+        else:
+            raise DeployerException(f"Your Azure login lacks {action} for startup secret {name!r}")
+
+
+def deployment_vm_principal(resource_group: dict, subscription_id: str) -> str:
+    tags = resource_group_tags(resource_group)
+    principal_id = tags.get("temenos_vm_principal_id", "").strip()
+    if principal_id:
+        return principal_id
+
+    vm_name = tags.get("temenos_vm_name", "").strip()
+    resource_group_name = str(resource_group.get("name", "")).strip()
+    if not vm_name or not resource_group_name:
+        raise DeployerException("Deployment tags are missing the VM name or resource group")
+    result = run_checked([
+        "az", "vm", "show", "--resource-group", resource_group_name, "--name", vm_name,
+        "--subscription", subscription_id, "--query", "identity.principalId", "--output", "tsv",
+    ])
+    principal_id = result.stdout.strip()
+    if not principal_id:
+        raise DeployerException("Could not resolve the VM managed-identity principal id")
+    return principal_id
+
+
+def remove_startup_secret_role_assignments(resource_group: dict, subscription_id: str) -> bool:
+    tags = resource_group_tags(resource_group)
+    vault_id = tags.get(startup_secrets.VAULT_TAG)
+    if not vault_id:
+        return False
+
+    principal_id = deployment_vm_principal(resource_group, subscription_id)
+    result = run_checked([
+        "az", "role", "assignment", "list", "--all", "--assignee-object-id", principal_id,
+        "--subscription", subscription_id, "--fill-principal-name", "false",
+        "--fill-role-definition-name", "false", "--output", "json",
+    ])
+    assignments = parse_azure_json(result, "listing the VM's startup secret grants")
+    if not isinstance(assignments, list):
+        raise DeployerException("Azure returned an invalid list of startup secret grants")
+
+    # Keep the TLS vault grant and unrelated role assignments outside this cleanup.
+    prefix = f"{vault_id.lower()}/secrets/"
+    description = f"Veritee startup secrets for {tags[VERITEE_DEPLOYMENT_ID_TAG]}"
+    role_ids = []
+    for assignment in assignments:
+        scope = str(assignment.get("scope", "")).lower()
+        role = str(assignment.get("roleDefinitionId", "")).rsplit("/", 1)[-1].lower()
+        role_id = str(assignment.get("id", ""))
+        if (
+            str(assignment.get("principalId", "")).lower() == principal_id.lower()
+            and role == startup_secrets.SECRETS_USER_ROLE_ID
+            and assignment.get("description") == description
+            and scope.startswith(prefix)
+            and re.fullmatch(r"[a-z0-9-]{1,127}", scope[len(prefix):])
+            and role_id.lower().startswith(f"{scope}/providers/microsoft.authorization/roleassignments/")
+        ):
+            role_ids.append(role_id)
+    if role_ids:
+        run_checked([
+            "az", "role", "assignment", "delete", "--ids", *role_ids,
+            "--subscription", subscription_id, "--output", "none",
+        ])
+    return bool(role_ids)
+
+
 def remove_external_keyvault_role_assignment(
     resource_group: dict,
     subscription_id: str,
@@ -4195,28 +4342,7 @@ def remove_external_keyvault_role_assignment(
             "the external Key Vault role assignment can be removed"
         )
 
-    principal_id = tags.get("temenos_vm_principal_id", "").strip()
-    if not principal_id:
-        principal_result = run_checked(
-            [
-                "az",
-                "vm",
-                "show",
-                "--resource-group",
-                resource_group_name,
-                "--name",
-                vm_name,
-                "--subscription",
-                subscription_id,
-                "--query",
-                "identity.principalId",
-                "--output",
-                "tsv",
-            ]
-        )
-        principal_id = principal_result.stdout.strip()
-    if not principal_id:
-        raise DeployerException("Could not resolve the VM managed-identity principal id")
+    principal_id = deployment_vm_principal(resource_group, subscription_id)
 
     vault_result = run_checked(
         [
@@ -5495,16 +5621,10 @@ def package_dapp_deployable_vm_image(
         tls_mode=tls_mode,
         tls_keyvault_name=tls_keyvault_name,
         allow_warden_egress_profile=allow_warden_egress_profile,
+        expected_source=validation["source"],
     ) as (build_app_dir, shipped_metadata):
-        if pack_validation.source_tree(app_dir_path) != validation["source"]:
-            raise DeployerException("App source changed during packaging preflight; retry with stable inputs")
-        staged_source = pack_validation.source_tree(Path(build_app_dir))
-        expected_files = dict(validation["source"]["files"])
-        expected_files[APP_METADATA_FILE] = pack_validation.file_hash(Path(build_app_dir) / APP_METADATA_FILE)
-        if (staged_source["files"] != expected_files
-                or staged_source["directories"] != validation["source"]["directories"]
-                or shipped_metadata != validation["shipped_metadata"]):
-            raise DeployerException("App source changed while staging; retry with stable inputs")
+        if shipped_metadata != validation["shipped_metadata"]:
+            raise DeployerException("App metadata changed while staging; retry with stable inputs")
         preflight_check_build_inputs(
             EXTEND_OS_ACTION,
             {
@@ -6097,6 +6217,9 @@ def create_vm(
         ),
     ] = None,
     tls_keyvault_name: Annotated[Optional[str], typer.Option("--tls-keyvault-name", help="Azure Key Vault name for azure_vault TLS mode")] = None,
+    approve_startup_secrets: Annotated[bool, typer.Option(
+        "--approve-startup-secrets", help="Approve the packaged startup secret grants without a prompt."
+    )] = False,
     vm_name: Annotated[Optional[str], typer.Option(help="Azure VM name for this immutable deployment")] = None,
     gallery_name: Annotated[Optional[str], typer.Option(help="Azure Compute Gallery name for this immutable deployment")] = None,
     resume_deployment_id: Annotated[Optional[str], typer.Option("--resume-deployment-id", help="Resume interrupted provisioning from its local Terraform state, only before any VM has been created")] = None,
@@ -6155,9 +6278,18 @@ def create_vm(
     tls_mode_path = metadata_dir / TLS_MODE_FILE
     tls_mode = read_tls_mode_file(tls_mode_path) if tls_mode_path.is_file() else "internal"
     try:
-        pack_validation.verify_snapshot(metadata_file, None, tls_mode)
+        input_snapshot = pack_validation.verify_snapshot(metadata_file, None, tls_mode)
     except (ValueError, KeyError, UnicodeError, OSError) as error:
         raise DeployerException(f"Deployment input drift: {error}") from error
+    packaged_metadata = load_json_file(metadata_file)
+    try:
+        secret_config = startup_secrets.parse_config(packaged_metadata)
+    except ValueError as error:
+        raise DeployerException(str(error)) from error
+    if secret_config is not None:
+        if input_snapshot is None:
+            raise DeployerException("Repackage the image to record its startup secret inputs")
+        confirm_startup_secret_access(secret_config, approve_startup_secrets)
     if hydrate_policy:
         attestation_domain_name = resolve_optional_deployment_attestation_domain(
             metadata_file,
@@ -6167,7 +6299,7 @@ def create_vm(
             hydrate_policy = False
     if sys.stdin.isatty():
         log.info("Press Enter to accept the suggested value in [brackets], or type a different one.")
-    packaged_tls_keyvault_name = load_json_file(metadata_file).get("tls_keyvault_name")
+    packaged_tls_keyvault_name = packaged_metadata.get("tls_keyvault_name")
     if packaged_tls_keyvault_name is not None:
         if not isinstance(packaged_tls_keyvault_name, str):
             raise DeployerException(
@@ -6217,6 +6349,12 @@ def create_vm(
     )
 
     subscription_id = require_azure_subscription_id()
+    startup_vault_id = None
+    if secret_config is not None:
+        if secret_config["vault_name"] == tls_keyvault_name:
+            raise DeployerException("startup_secrets requires a separate app secret store from the TLS Key Vault")
+        startup_vault_id = resolve_startup_secret_vault(secret_config["vault_name"], subscription_id)
+        check_startup_secret_grants(startup_vault_id, secret_config["secret_names"], subscription_id)
     inventory_storage_account, inventory_container = require_inventory_storage(
         subscription_id
     )
@@ -6236,6 +6374,8 @@ def create_vm(
         tls_mode=tls_mode,
         tls_keyvault_name=tls_keyvault_name,
     )
+    if startup_vault_id is not None:
+        deployment_tags[startup_secrets.VAULT_TAG] = startup_vault_id
 
     # All operator input and durable-inventory configuration is checked before
     # Terraform or the multi-gigabyte VHD conversion starts.
@@ -6270,6 +6410,12 @@ def create_vm(
         "gallery_name": gallery_name,
         "deployment_tags": json.dumps(deployment_tags, separators=(",", ":")),
     }
+    if secret_config is not None:
+        tf_vars["startup_secrets"] = json.dumps({
+            "vault_id": startup_vault_id,
+            "names": secret_config["secret_names"],
+            "approval_sha256": startup_secrets.approval_digest(secret_config),
+        }, separators=(",", ":"))
     # resize_azure_disk has just verified or generated this exact VHD checksum.
     # Require it before Terraform initialization; even an unselected filesha256
     # fallback can read the full image while Terraform evaluates the expression.
@@ -6796,7 +6942,9 @@ def destroy_vm(
     )
 
     print_phase("CLEAN UP EXTERNAL ACCESS", 3, 4)
-    if remove_external_keyvault_role_assignment(selected, subscription_id):
+    removed_tls = remove_external_keyvault_role_assignment(selected, subscription_id)
+    removed_startup = remove_startup_secret_role_assignments(selected, subscription_id)
+    if removed_tls or removed_startup:
         log.info(
             color_text(
                 " ✓ Removed the VM identity's external Key Vault access.",
@@ -6804,7 +6952,7 @@ def destroy_vm(
             )
         )
     else:
-        log.info("No external TLS Key Vault access to remove.")
+        log.info("No external Key Vault access to remove.")
 
     print_phase("DELETE AZURE DEPLOYMENT", 4, 4)
     log.info(

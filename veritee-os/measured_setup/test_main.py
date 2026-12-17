@@ -5,12 +5,11 @@ import os
 import sys
 import tempfile
 import unittest
-import uuid
-from contextlib import ExitStack, redirect_stderr, redirect_stdout
+from contextlib import ExitStack, nullcontext, redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-# Earthfile installs this shared CLI/guest module beside measured setup.
+# The guest build installs this shared CLI module beside measured setup.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "cli" / "veritee"))
 import main as measured_setup
 
@@ -36,6 +35,73 @@ class ComposeEgressOverrideTests(unittest.TestCase):
                 "proof-server",
             }.issubset(hosts)
         )
+
+
+class BootOptionsTests(unittest.TestCase):
+    def setUp(self):
+        self.efivars = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(mock.patch.object(measured_setup, "EFI_VARIABLES_DIR", self.efivars))
+        self.efivarfs_mounted = self.enterContext(
+            mock.patch.object(Path, "is_mount", return_value=True)
+        )
+        self.read_pcr = self.enterContext(
+            mock.patch.object(measured_setup, "read_pcr", return_value=measured_setup.ZERO_DIGEST)
+        )
+
+    def test_clean_boot_reads_sha256_pcr12(self):
+        measured_setup.require_clean_boot_options()
+        self.read_pcr.assert_called_once_with(12)
+
+    def test_refuses_legacy_systemd_options(self):
+        (self.efivars / measured_setup.SYSTEMD_OPTIONS_VARIABLE).touch()
+        with self.assertRaisesRegex(RuntimeError, "SystemdOptions EFI variable is present"):
+            measured_setup.require_clean_boot_options()
+        self.read_pcr.assert_not_called()
+
+    def test_requires_mounted_efivarfs(self):
+        self.efivarfs_mounted.return_value = False
+        with self.assertRaisesRegex(RuntimeError, "mounted efivarfs"):
+            measured_setup.require_clean_boot_options()
+        self.read_pcr.assert_not_called()
+
+    def test_refuses_unreadable_pcr12(self):
+        self.read_pcr.side_effect = OSError("TPM unavailable")
+        with self.assertRaisesRegex(OSError, "TPM unavailable"):
+            measured_setup.require_clean_boot_options()
+
+    def test_dirty_pcr12_stops_before_touching_the_app_disk(self):
+        self.read_pcr.return_value = b"\x01" * measured_setup.SHA256_DIGEST_SIZE
+        policy_path = self.efivars / "proxy-policy.json"
+        policy_path.touch()
+        with (
+            mock.patch.object(measured_setup, "PROXY_POLICY_PATH", policy_path),
+            mock.patch.object(measured_setup, "AppDisk") as disk,
+            self.assertRaises(measured_setup.BootOptionsRejected) as rejection,
+        ):
+            measured_setup.main()
+        self.assertIn(f"current={self.read_pcr.return_value.hex()}", str(rejection.exception))
+        self.assertIn(f"expected_initial={measured_setup.ZERO_DIGEST.hex()}", str(rejection.exception))
+        disk.assert_not_called()
+        self.assertFalse(policy_path.exists())
+
+
+class PcrReadTests(unittest.TestCase):
+    @mock.patch.object(measured_setup.subprocess, "check_output")
+    def test_reads_one_sha256_digest_as_binary(self, check_output):
+        digest = bytes(range(32))
+        check_output.return_value = digest
+        self.assertEqual(measured_setup.read_pcr(12), digest)
+        check_output.assert_called_once_with(
+            ["tpm2_pcrread", "--quiet", "--output", "/dev/stdout", "--pcrs_format", "values", "sha256:12"]
+        )
+
+    @mock.patch.object(measured_setup.subprocess, "check_output")
+    def test_rejects_output_with_the_wrong_length(self, check_output):
+        for size in (0, 31, 33, 64):
+            with self.subTest(size=size):
+                check_output.return_value = bytes(size)
+                with self.assertRaisesRegex(ValueError, "expected 32"):
+                    measured_setup.read_pcr(15)
 
 
 class Pcr15SetupTests(unittest.TestCase):
@@ -170,40 +236,41 @@ class Pcr15SetupTests(unittest.TestCase):
             )
 
     def test_main_stops_before_opening_app_disk_when_pcr_setup_fails(self):
-        partition_uuids = [uuid.UUID(int=1), uuid.UUID(int=2)]
         dirty_pcr = b"\x03" * measured_setup.SHA256_DIGEST_SIZE
+        root_hash_file = measured_setup.PROXY_POLICY_PATH.with_name("application_disk_root_hash")
 
         with (
-            mock.patch.object(
-                measured_setup,
-                "get_partition_uuid",
-                side_effect=partition_uuids,
-            ),
-            mock.patch("builtins.open", mock.mock_open()),
+            mock.patch.object(measured_setup, "require_clean_boot_options"),
+            mock.patch.object(measured_setup, "AppDisk") as disk,
+            mock.patch.object(measured_setup, "ROOT_HASH_FILE", root_hash_file),
             mock.patch.object(
                 measured_setup, "read_pcr", return_value=dirty_pcr
             ),
             mock.patch.object(measured_setup, "tpm_extend_pcr") as extend_pcr,
             mock.patch.object(
-                measured_setup, "verity_setup_open"
-            ) as verity_open,
-            mock.patch.object(
                 measured_setup.subprocess, "check_call"
             ) as check_call,
         ):
+            disk.return_value.root_hash.return_value = self.hash_value
             self.assert_fatal_setup(
                 measured_setup.main,
                 "already has an unexpected value",
             )
 
         extend_pcr.assert_not_called()
-        verity_open.assert_not_called()
+        disk.return_value.mounted.assert_not_called()
+        self.assertFalse(root_hash_file.exists())
         check_call.assert_not_called()
 
 
 class ProxyPolicyStartupTests(unittest.TestCase):
-    def run_setup(self, output, fail_run=False):
+    def run_setup(self, output, fail_run=False, debug=False):
         metadata = {"proxy_allowed_paths": ["/check", "/prove"]}
+        root = bytes(range(32))
+        source = output.parent / "app"
+        source.mkdir()
+        (source / "metadata.json").write_text(json.dumps(metadata))
+        root_hash_file = output.with_name("application_disk_root_hash")
 
         def command(cmd, **kwargs):
             if cmd == "/root/run.d/main":
@@ -212,28 +279,18 @@ class ProxyPolicyStartupTests(unittest.TestCase):
                     raise measured_setup.subprocess.CalledProcessError(1, cmd)
 
         with ExitStack() as stack:
+            guard = stack.enter_context(
+                mock.patch.object(measured_setup, "require_clean_boot_options")
+            )
             stack.enter_context(
                 mock.patch.object(measured_setup, "PROXY_POLICY_PATH", output)
             )
-            stack.enter_context(mock.patch("builtins.open", mock.mock_open()))
-            stack.enter_context(
-                mock.patch.object(Path, "read_text", return_value=json.dumps(metadata))
-            )
-            stack.enter_context(
-                mock.patch.object(
-                    measured_setup, "get_partition_uuid",
-                    side_effect=[uuid.UUID(int=1), uuid.UUID(int=2)],
-                )
-            )
-            for name in (
-                "require_setup_pcr_extended", "start_egress_proxies",
-                "umount", "verity_setup_close",
-            ):
+            stack.enter_context(mock.patch.object(measured_setup, "ROOT_HASH_FILE", root_hash_file))
+            disk = stack.enter_context(mock.patch.object(measured_setup, "AppDisk")).return_value
+            disk.root_hash.return_value = root
+            disk.mounted.return_value = nullcontext(source)
+            for name in ("require_setup_pcr_extended", "start_egress_proxies"):
                 stack.enter_context(mock.patch.object(measured_setup, name))
-            for name in ("dm_exists", "is_mounted"):
-                stack.enter_context(
-                    mock.patch.object(measured_setup, name, return_value=True)
-                )
             stack.enter_context(
                 mock.patch.object(
                     measured_setup, "policy_from_metadata", return_value={"profile": "app"}
@@ -263,7 +320,13 @@ class ProxyPolicyStartupTests(unittest.TestCase):
                     measured_setup.subprocess, "check_call", side_effect=command
                 )
             )
-            measured_setup.main()
+            measured_setup.main(debug=debug)
+            disk.mounted.assert_called_once_with(root)
+            self.assertEqual(root_hash_file.read_text(encoding="ascii"), root.hex())
+            if debug:
+                guard.assert_not_called()
+            else:
+                guard.assert_called_once_with()
 
     def test_successful_setup_publishes_routes_after_startup(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -273,6 +336,12 @@ class ProxyPolicyStartupTests(unittest.TestCase):
                 json.loads(output.read_text()),
                 {"version": 1, "allowed_paths": ["/check", "/prove"]},
             )
+
+    def test_debug_setup_preserves_diagnostic_startup(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "policy.json"
+            self.run_setup(output, debug=True)
+            self.assertTrue(output.exists())
 
     def test_failed_startup_removes_stale_policy_and_leaves_routes_disabled(self):
         with tempfile.TemporaryDirectory() as directory:
