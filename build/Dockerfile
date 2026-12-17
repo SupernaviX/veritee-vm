@@ -130,13 +130,13 @@ COPY veritee-os/config-azure*.yaml /
 COPY veritee-os/mkosi/initrd /initrd
 COPY veritee-os/mkosi/rootfs /rootfs
 COPY --from=verified-docker-apt /workdir/docker-packages /docker-packages
-COPY veritee-os/measured_setup/main.py veritee-os/measured_setup/egress.py /rootfs/mkosi.extra/opt/measured_setup/
+COPY veritee-os/measured_setup/main.py veritee-os/measured_setup/app_disk.py veritee-os/measured_setup/egress.py /rootfs/mkosi.extra/opt/measured_setup/
 COPY cli/veritee/proxy_policy.py /rootfs/mkosi.extra/opt/measured_setup/proxy_policy.py
 COPY --chmod=0755 --from=attestation-server /build/attestation_server/target/release/attestation_server /rootfs/mkosi.extra/usr/local/bin/attestation_server
 COPY --chmod=0755 --from=egress-proxy /build/egress_proxy/target/release/temenos-egress-proxy /rootfs/mkosi.extra/usr/local/bin/temenos-egress-proxy
 COPY services/azure-provisioning.service services/attestation_server.service /rootfs/mkosi.extra/etc/systemd/system/
 COPY services/start_ssh.service services/restart-serial-console.service /rootfs/mkosi.debug/etc/systemd/system/
-COPY services/measured-setup-allow-pcr15-failure.conf /rootfs/mkosi.debug/etc/systemd/system/measured-setup.service.d/allow-pcr15-failure.conf
+COPY services/measured-setup-debug.conf /rootfs/mkosi.debug/etc/systemd/system/measured-setup.service.d/debug.conf
 
 FROM os-project-common AS os-project-false
 

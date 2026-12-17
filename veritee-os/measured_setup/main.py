@@ -1,8 +1,7 @@
+import argparse
 import os
 import json
 import subprocess
-import re
-import uuid
 import hashlib
 import shutil
 import socket
@@ -10,12 +9,20 @@ import sys
 import time
 from pathlib import Path
 
+from app_disk import AppDisk
 from egress import install_from_metadata, policy_from_metadata, validate_compose_file
 from proxy_policy import PROXY_POLICY_PATH, install_proxy_policy, validate_proxy_allowed_paths
 
 SHA256_DIGEST_SIZE = hashlib.sha256().digest_size
 ZERO_DIGEST = bytes(SHA256_DIGEST_SIZE)
+BOOT_OPTIONS_PCR = 12
+BOOT_OPTIONS_REJECTED = os.EX_CONFIG
+PCR_INDEX = 15
+EFI_VARIABLES_DIR = Path("/sys/firmware/efi/efivars")
+SYSTEMD_OPTIONS_VARIABLE = "SystemdOptions-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f"
 ALLOW_PCR15_FAILURE_ENV = "TEMENOS_ALLOW_PCR15_FAILURE"
+ROOT_HASH_FILE = Path("/root/application_disk_root_hash")
+RUN_DIR = Path("/root/run.d")
 HOST_APP_PROXY_URL = "http://127.0.0.1:18080"
 PLATFORM_PROXY_URL = "http://127.0.0.1:18081"
 APP_PROXY_GATEWAY = "172.30.255.1"
@@ -59,12 +66,38 @@ def expected_setup_pcr(hash_value: bytes) -> bytes:
 
 
 def read_pcr(pcr_index: int) -> bytes:
-    output = subprocess.check_output(["tpm2_pcrread", f"sha256:{pcr_index}"]).decode()
-    match = re.search(rf"\b{pcr_index}\s*:\s*0x([0-9a-fA-F]{{64}})\b", output)
-    if not match:
-        raise ValueError(f"Could not parse PCR {pcr_index} from tpm2_pcrread output")
+    value = subprocess.check_output(
+        ["tpm2_pcrread", "--quiet", "--output", "/dev/stdout", "--pcrs_format", "values", f"sha256:{pcr_index}"]
+    )
+    if len(value) != SHA256_DIGEST_SIZE:
+        raise ValueError(f"SHA-256 PCR {pcr_index} returned {len(value)} bytes, expected {SHA256_DIGEST_SIZE}")
+    return value
 
-    return bytes.fromhex(match.group(1))
+
+class BootOptionsRejected(RuntimeError):
+    """The measured boot state prevents this guest from starting the DApp."""
+
+
+def require_clean_boot_options() -> None:
+    if not EFI_VARIABLES_DIR.is_mount():
+        raise RuntimeError("Cannot check EFI boot options without mounted efivarfs")
+
+    try:
+        (EFI_VARIABLES_DIR / SYSTEMD_OPTIONS_VARIABLE).lstat()
+    except FileNotFoundError:
+        pass
+    else:
+        raise BootOptionsRejected("SystemdOptions EFI variable is present. Refusing to start the DApp.")
+
+    # The Azure UKI measures external kernel command-line options into PCR 12.
+    current_pcr = read_pcr(BOOT_OPTIONS_PCR)
+    if current_pcr != ZERO_DIGEST:
+        raise BootOptionsRejected(
+            "SHA-256 PCR 12 has an unexpected value. Refusing to start the DApp. "
+            f"current={current_pcr.hex()} expected_initial={ZERO_DIGEST.hex()}"
+        )
+    print("SHA-256 PCR 12 is at its reset value")
+
 
 def tpm_extend_pcr(pcr_index: int, hash: bytes) -> None:
     """
@@ -150,48 +183,6 @@ def require_setup_pcr_extended(pcr_index: int, hash_value: bytes) -> None:
     )
 
 
-def verity_setup_open(device, name, hash_device, root_hash):
-    cmd = ["veritysetup", "open", device, name, hash_device, root_hash.hex()]
-    subprocess.check_call(cmd)
-
-
-def verity_setup_close(name):
-    cmd = ["veritysetup", "close", name]
-    subprocess.check_call(cmd)
-
-
-def get_partition_uuid(device):
-    cmd = ["blkid", device]
-    output = subprocess.check_output(cmd).decode()
-
-    # Use a regular expression to extract the UUID
-    matches = re.search(r'PARTUUID="([^"]+)"', output)
-    if matches:
-        return uuid.UUID(matches.group(1))
-    else:
-        raise ValueError(f"PARTUUID not found for partition {device}")
-
-
-def mount(source_path, mount_point):
-    cmd = ["mount", "-t", "squashfs", "--read-only", source_path, mount_point]
-    subprocess.check_call(cmd)
-
-
-def umount(mount_point):
-    cmd = ["umount", mount_point]
-    subprocess.check_call(cmd)
-
-def dm_exists(name):
-    return subprocess.call(
-        ["dmsetup", "info", name],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL
-    ) == 0
-
-def is_mounted(path):
-    return os.path.ismount(path)
-
-
 def wait_for_tcp_listener(host: str, port: int, timeout_seconds: float = 10.0) -> None:
     deadline = time.monotonic() + timeout_seconds
     while time.monotonic() < deadline:
@@ -259,38 +250,13 @@ def proxy_environment(proxy_url: str) -> dict[str, str]:
     )
     return environment
 
-PCR_INDEX = 15
-
-def main():
-    # /run is cleared on boot; also discard a policy from an earlier setup retry.
-    # Attestation can still start for diagnostics when setup fails, with no routes.
-    PROXY_POLICY_PATH.unlink(missing_ok=True)
-    uuid_app_partition = get_partition_uuid("/dev/disk/by-partlabel/app")
-    uuid_app_verity_hash_partition = get_partition_uuid("/dev/disk/by-partlabel/app-verity")
-    hash_value = uuid_app_partition.bytes + uuid_app_verity_hash_partition.bytes
-
-    hash_file = open("/root/application_disk_root_hash","w")
-    hash_file.write(hash_value.hex())
-    hash_file.close()
-
-    require_setup_pcr_extended(PCR_INDEX, hash_value)
-
-    if dm_exists("app"):
-        print("dm-verity mapping already exists, skipping setup")
-    else:
-        verity_setup_open("/dev/disk/by-partlabel/app", "app", "/dev/disk/by-partlabel/app-verity", hash_value)
-    subprocess.check_call(["dmsetup", "mknodes", "app"])
-
-    if not is_mounted("/mnt/app"):
-        os.makedirs("/mnt/app", exist_ok=True)
-        mount("/dev/mapper/app", "/mnt/app")
-
-    metadata_path = Path("/mnt/app/metadata.json")
+def stage_application(source: Path) -> tuple[dict, Path]:
+    metadata_path = source / "metadata.json"
     metadata = json.loads(metadata_path.read_text())
     validate_proxy_allowed_paths(metadata)
     policy_preview = policy_from_metadata(metadata)
     compose_services = validate_compose_file(
-        Path("/mnt/app/run.d/docker-compose.yml"),
+        source / "run.d/docker-compose.yml",
         allow_warden_host_access=(policy_preview["profile"] == "warden"),
     )
     policy = install_from_metadata(metadata_path)
@@ -301,26 +267,42 @@ def main():
     )
     start_egress_proxies()
 
-    cmd = ["/mnt/app/setup.d/main"]
-    subprocess.check_call(cmd, env=proxy_environment(HOST_APP_PROXY_URL))
-
-    shutil.rmtree("/root/run.d", ignore_errors=True)
-    shutil.copytree("/mnt/app/run.d", "/root/run.d")
-    compose_override = write_compose_egress_override(
-        Path("/root/run.d"),
-        compose_services,
+    subprocess.check_call(
+        [str(source / "setup.d/main")], env=proxy_environment(HOST_APP_PROXY_URL)
     )
 
-    umount("/mnt/app")
-    verity_setup_close("app")
+    shutil.rmtree(RUN_DIR, ignore_errors=True)
+    shutil.copytree(source / "run.d", RUN_DIR)
+    return metadata, write_compose_egress_override(RUN_DIR, compose_services)
+
+
+def main(*, debug: bool = False):
+    # /run is cleared on boot; also discard a policy from an earlier setup retry.
+    # Attestation can still start for diagnostics when setup fails, with no routes.
+    PROXY_POLICY_PATH.unlink(missing_ok=True)
+    if not debug:
+        require_clean_boot_options()
+
+    disk = AppDisk()
+    root = disk.root_hash()
+    require_setup_pcr_extended(PCR_INDEX, root)
+    ROOT_HASH_FILE.write_text(root.hex(), encoding="ascii")
+    with disk.mounted(root) as source:
+        metadata, compose_override = stage_application(source)
 
     run_environment = proxy_environment(PLATFORM_PROXY_URL)
     run_environment["COMPOSE_FILE"] = (
         f"docker-compose.yml:{compose_override.name}"
     )
-    subprocess.check_call("/root/run.d/main", env=run_environment)
+    subprocess.check_call(str(RUN_DIR / "main"), env=run_environment)
     install_proxy_policy(metadata, PROXY_POLICY_PATH)
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--debug", action="store_true")
+    try:
+        main(debug=parser.parse_args().debug)
+    except BootOptionsRejected as error:
+        print(error, file=sys.stderr)
+        sys.exit(BOOT_OPTIONS_REJECTED)

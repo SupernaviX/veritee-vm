@@ -141,6 +141,19 @@ class DebugOsProfileTests(unittest.TestCase):
         for unit in wants.iterdir():
             self.assertEqual(unit.readlink().as_posix(), "/etc/systemd/system/" + unit.name)
 
+    def test_debug_measured_setup_uses_the_release_command_with_debug_flag(self):
+        unit = ROOTFS / "mkosi.extra/etc/systemd/system/measured-setup.service"
+        drop_in = REPO_ROOT / "services/measured-setup-debug.conf"
+        recipe = (REPO_ROOT / "build/Dockerfile").read_text()
+        self.assertIn(
+            "COPY services/measured-setup-debug.conf "
+            "/rootfs/mkosi.debug/etc/systemd/system/measured-setup.service.d/debug.conf",
+            recipe,
+        )
+        exec_start = active_setting(unit.read_text(), "ExecStart")
+        overrides = [line for line in drop_in.read_text().splitlines() if line.startswith("ExecStart=")]
+        self.assertEqual(overrides, ["ExecStart=", exec_start + " --debug"])
+
 
 if __name__ == "__main__":
     unittest.main()
