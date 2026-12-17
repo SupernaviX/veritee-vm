@@ -28,32 +28,39 @@ must use the same `--app-dir` as packaging.
 - **`rpc-forwarder`** is the same adapter as the indexer project's, for `rpc.preview.midnight.network`. UmbraDB's
   WebSocket client does not use a proxy, so the forwarder answers for the node's name on the internal app network
   and tunnels through the measured egress proxy. TLS still ends at the node.
-- **`app`** waits for PostgreSQL's socket, then runs `umbradb run` through the image's `start.sh`, which first exports
-  the database's history so a new image continues the existing database. `depends_on` orders only `docker compose up`.
+- **`snapshot-restore`** gives a new database the newest preview snapshot from the umbradb host. It runs the image's
+  `restore-snapshot.mjs` once per boot (see "Starting from a snapshot" below).
+- **`app`** waits for `snapshot-restore`'s done file and PostgreSQL's socket, then runs `umbradb run` through the
+  image's `start.sh`, which first exports the database's history so a new image continues the existing database. `depends_on` orders only `docker compose up`.
   After a reboot, Docker restarts `db` and `app` together, and UmbraDB refuses and stays refused (by design) when its
   database is not there yet.
 - **`caddy`** serves the module API at `/`, with Swagger UI at `/docs`, and the admin endpoints (`/status`,
   `/health/*`) at `/admin/`. `/admin/config` answers 404, as on the umbradb team's own host. The attested proxy
   reaches the API through Caddy's loopback port 8080.
-- **`confidential-token-rpc`** registrations (`POST /confidential-token-rpc/v1/registrations`) carry a holder's
-  secret keys, so the public site answers them 404 and `proxy_allowed_paths` admits them through the
-  attested proxy only. The MetaMask JSON-RPC URLs they hand out are served by the public site.
-- **Holdings** (`/holdings-rest-api/v1/…`, the cft-client test token by default): opening a session
-  (`POST /holdings-rest-api/v1/sessions/open`) carries a holder's secret keys, so it is proxy-only in the same way.
-  The proxy also admits `sources`, `holdings` and `sessions/close`, which the public site serves too.
+- **Holdings** (`/holdings-rest-api/v1/…`, the cft-client test token by default, with the `oz-cft` and `passport`
+  sources): opening a session (`POST /holdings-rest-api/v1/sessions/open`) carries a holder's secret keys (a
+  Passport account's X25519 secrets among them). So the public site answers it 404, and `proxy_allowed_paths` admits
+  it through the attested proxy only. The proxy also admits `sources`, `holdings` and `sessions/close`, which the
+  public site serves too.
+- **MetaMask** (`holdings-evm-rpc`): an open session's token binds it to an EVM address
+  (`POST /holdings-evm-rpc/v1/bind`) and lists its tokens (`POST /holdings-evm-rpc/v1/tokens`). Both take the token
+  in the body; the proxy admits them and the public site serves them. MetaMask then calls
+  `POST /holdings-evm-rpc/v1/rpc/<token>`, which `bind` answers under `UMBRADB_PUBLIC_URL`. A wallet takes only a URL,
+  so this route is on the public site only: `proxy_allowed_paths` matches whole paths. The token is in the path,
+  which Caddy does not log by default.
 
 Both `db` and `app` have a 60-second stop grace period, so the height in progress can finish.
 
 ## Before packaging
 
-1. Check the image digest in `metadata.json`. It is pinned to the image published from umbradb's `20cb806a`
-   (tag `umbradb-veritee/test-4`, with the holdings modules); a newer publish run's summary gives the digest to replace it with. The image
-   is public on GHCR.
+1. Check the image digest in `metadata.json`. It must be an image published from umbradb's `deploy/veritee` (the
+   `umbradb-veritee/*` tags; the publish run's summary gives the digest) that has `/app/restore-snapshot.mjs` and a
+   configuration loading every module the current snapshots name. The image is public on GHCR.
 2. Check the hostnames in `run.d/Caddyfile.template` and the API's in `UMBRADB_PUBLIC_URL` in
-   `run.d/docker-compose.yml`. They are set to the staging deployment of 2026-12-03:
-   `attestation.preview.umbradb-tee.zkdojo.com` (the first site, the attestation endpoint) and
-   `preview.umbradb-tee.zkdojo.com` (the API). Both must resolve to the deployment's public IP. For `azure_vault` TLS, the certificate must cover both. These files are measured:
-   changing a hostname changes the root hash and needs a new deployment and registration.
+   `run.d/docker-compose.yml`. They are `attestation.preview.umbradb-tee.zkdojo.com` (the first site, the
+   attestation endpoint) and `preview.umbradb-tee.zkdojo.com` (the API). Both must resolve to the deployment's public
+   IP. For `azure_vault` TLS, the certificate must cover both. These files are measured: changing a hostname changes
+   the root hash and needs a new deployment and registration.
 3. Check that the deployment's Warden trusts the pinned `base_os_image` release.
 4. Run the local test with the published image:
 
@@ -66,20 +73,52 @@ Both `db` and `app` have a 60-second stop grace period, so the height in progres
 
    The test replaces only what needs the VM:
    - a scratch directory stands in for the persistent disk;
-   - `egress-proxy.py` stands in for the egress proxy and allows only the node;
+   - `egress-proxy.py` stands in for the egress proxy and allows only `metadata.json`'s `outbound`. It is the only
+     container with internet access: `snapshot-restore` and `rpc-forwarder` have no DNS or route out, as on the VM;
    - Python stands in for the guest-attestation image under the forwarder;
    - guest-attestation itself does not run.
 
 ## Packaging
 
-`metadata.json` sets `persist_size` to 16G. On 2026-12-01, the umbradb team's preview database, caught up at height
-355,791 with the same modules, was 1.45 GB. One instance uses about 1 GB of memory for UmbraDB, plus PostgreSQL's,
-so `Standard_DC4ads_v5` leaves ample room.
+`metadata.json` sets `persist_size` to 16G: preview's restored database is about 3 GB, and the decompressed
+snapshot shares the disk during a restore. One instance uses about 1 GB of memory for UmbraDB, plus PostgreSQL's, so
+`Standard_DC4ads_v5` leaves ample room.
 
 ```sh
 veritee package-dapp-deployable-vm-image --app-dir projects/umbradb-preview \
   --tls-mode azure_vault --tls-keyvault-name <vault>
 ```
+
+## Starting from a snapshot
+
+A new deployment's database starts from the umbradb host's newest preview snapshot, not from height 0. The image's
+`restore-snapshot.mjs` (documented in the umbradb repository's `deploy/veritee/README.md`) does the work:
+
+1. `persist-init` creates `/mnt/persist/umbradb/snapshot`, owned by uid 10001.
+2. `snapshot-restore` leaves a database that is not empty as it is. Otherwise it reads
+   `https://snapshots.umbradb.zkdojo.com/snapshots.json` and downloads the file through the measured egress proxy;
+   the index's links are signed and expire, so the file is not pinned. It decompresses the file as it arrives, checks
+   the download's SHA-256 against the index's, and runs `umbradb restore`. The restore checks the chain's identity, the
+   block at the snapshot's height and the ledger state root against the node.
+3. It writes `done` in that directory, whatever the outcome. `app` waits for it. Every outcome but `restored` leaves
+   the database empty, so `app` syncs from 0. A reboot during the restore rolls the transaction back and leaves no
+   `done` file. The next boot's `docker compose up` runs it again.
+
+`app` does not `depends_on` the restore: `docker compose up -d` would then block the guest's run hook for the whole
+restore. The two snapshot hosts are in `metadata.json`'s `outbound`; `snapshot-restore` sets `HTTPS_PROXY` and
+`egress-proxy` itself, because the guest adds them only to `app`.
+
+The image must load every module the snapshot's history names. Snapshot and image versions are coupled through that
+history: when the umbradb host adds a module, publish an image that loads it before the next deployment.
+
+The local test runs this against the real snapshot; `run.sh restore` shows the outcome, the log and the disk use.
+For preview, the download and decompression take about 20 s and the restore under 2 minutes; the database is about
+3 GB, and `app` then resumes from the snapshot's height with every module continuing its revisions. A rerun with
+`done` present does nothing; without `done`, on a database that is not empty, it writes `existing-database`.
+
+Preprod's snapshot is about 4.6 GB compressed and, at preview's ratio, about 33 GB decompressed. During its restore,
+that file and the restored database share the disk, so a Preprod project needs a `persist_size` of about 100G. This
+has not been measured.
 
 ## Readiness
 
@@ -90,8 +129,12 @@ answers 503 while UmbraDB is not ready. A responding API alone does not mean the
 ## Persistent state and trust
 
 The TEE attests the code, the module set and the settings. It does not attest the PostgreSQL data on the
-unencrypted, unmeasured persistent disk. UmbraDB also trusts its upstream node for chain data. Do not describe the
-served data as protected against persistent-disk tampering or a dishonest node.
+unencrypted, unmeasured persistent disk. UmbraDB also trusts its upstream node for chain data. A new database's
+first state is the umbradb host's snapshot. The host is not attested, and the snapshot is checked only for the chain
+and the ledger state root, so the other tables up to the snapshot's height are the host's. Restoring also runs the
+snapshot's SQL with the `umbradb` role's rights. Which snapshot was restored is in `snapshot/done` on the persistent
+disk, which is not attested either. Do not describe the served data as protected against persistent-disk tampering,
+a dishonest node or a dishonest snapshot host.
 
 ## Not covered yet
 

@@ -30,12 +30,7 @@ preview.umbradb-tee.zkdojo.com {
 		reverse_proxy app:8081
 	}
 
-	# Registrations carry holders' secret keys: only the attested proxy (the :8080 site) may forward them.
-	handle /confidential-token-rpc/v1/registrations {
-		respond 404
-	}
-
-	# Opening a holdings session carries holders' secret keys too: attested proxy only.
+	# Opening a holdings session carries holders' secret keys: only the attested proxy (the :8080 site) may forward it.
 	handle /holdings-rest-api/v1/sessions/open {
 		respond 404
 	}
