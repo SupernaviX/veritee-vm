@@ -6,6 +6,7 @@ import ssl
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from enum import Enum
+from fnmatch import fnmatchcase
 from functools import wraps
 from inspect import signature
 from pathlib import Path
@@ -4215,9 +4216,51 @@ def resolve_startup_secret_vault(name: str, subscription_id: str) -> str:
     if not isinstance(vault, dict) or vault.get("rbac") is not True:
         raise DeployerException(f"The startup secret Key Vault {name} must use Azure RBAC")
     vault_id = str(vault.get("id") or "")
-    if not vault_id.lower().endswith(f"/providers/microsoft.keyvault/vaults/{name}"):
+    if not (
+        vault_id.lower().startswith(f"/subscriptions/{subscription_id.lower()}/")
+        and vault_id.lower().endswith(f"/providers/microsoft.keyvault/vaults/{name}")
+    ):
         raise DeployerException(f"Could not resolve Azure Key Vault {name}")
     return vault_id
+
+
+def check_startup_secret_grants(vault_id: str, secret_names: list[str], subscription_id: str) -> None:
+    action = "Microsoft.Authorization/roleAssignments/write"
+    for name in secret_names:
+        scope = f"{vault_id}/secrets/{name}"
+        try:
+            secret = run_checked([
+                "az", "rest", "--method", "get", "--url", f"{scope}?api-version=2024-11-01",
+                "--subscription", subscription_id, "--query", "id", "--output", "tsv",
+            ])
+        except DeployerSubProcessException as error:
+            raise DeployerException(
+                f"Could not check startup secret {name!r}. Check that it exists and that "
+                f"your Azure login can read its resource metadata.\n{error}"
+            ) from error
+        if secret.stdout.strip().lower() != scope.lower():
+            raise DeployerException(f"Azure did not confirm the requested startup secret {name!r}")
+
+        result = run_checked([
+            "az", "rest", "--method", "get", "--url",
+            f"{scope}/providers/Microsoft.Authorization/permissions?api-version=2022-04-01",
+            "--subscription", subscription_id, "--output", "json",
+        ])
+        permissions = parse_azure_json(result, f"checking role assignment permissions for {name!r}")
+        if not isinstance(permissions, dict) or not isinstance(permissions.get("value"), list):
+            raise DeployerException(f"Azure returned invalid permissions for startup secret {name!r}")
+
+        # An exclusion applies only to its own role's actions.
+        if any(
+            any(fnmatchcase(action.lower(), pattern.lower()) for pattern in grant.get("actions", []))
+            and not any(fnmatchcase(action.lower(), pattern.lower()) for pattern in grant.get("notActions", []))
+            for grant in permissions["value"]
+        ):
+            continue
+        if permissions.get("nextLink"):
+            log.warning("Azure returned a partial permission list for startup secret %r", name)
+        else:
+            raise DeployerException(f"Your Azure login lacks {action} for startup secret {name!r}")
 
 
 def deployment_vm_principal(resource_group: dict, subscription_id: str) -> str:
@@ -6311,6 +6354,7 @@ def create_vm(
         if secret_config["vault_name"] == tls_keyvault_name:
             raise DeployerException("startup_secrets requires a separate app secret store from the TLS Key Vault")
         startup_vault_id = resolve_startup_secret_vault(secret_config["vault_name"], subscription_id)
+        check_startup_secret_grants(startup_vault_id, secret_config["secret_names"], subscription_id)
     inventory_storage_account, inventory_container = require_inventory_storage(
         subscription_id
     )

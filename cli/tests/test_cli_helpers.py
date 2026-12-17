@@ -746,6 +746,89 @@ class AzureDeploymentInventoryTests(unittest.TestCase):
         subscription.assert_not_called()
         inventory.assert_not_called()
 
+    def test_create_vm_checks_startup_secrets_before_provisioning(self):
+        vault_id = "/subscriptions/sub/resourceGroups/vaults/providers/Microsoft.KeyVault/vaults/app-vault"
+        scope = vault_id + "/secrets/node-token"
+        metadata = {
+            "name": "Demo",
+            "description": "Demo",
+            "startup_secrets": {
+                "provider": "azure_key_vault",
+                "vault_name": "app-vault",
+                "secret_names": ["node-token"],
+            },
+        }
+        cases = [
+            (
+                "Could not check startup secret 'node-token'",
+                [cli.DeployerSubProcessException("az rest", 1, "", "ResourceNotFound")],
+            ),
+            (
+                "lacks Microsoft.Authorization/roleAssignments/write",
+                [
+                    SimpleNamespace(stdout=scope),
+                    SimpleNamespace(stdout=json.dumps({"value": [{
+                        "actions": ["*"],
+                        "notActions": ["Microsoft.Authorization/roleAssignments/*"],
+                    }]})),
+                ],
+            ),
+        ]
+        for expected_error, responses in cases:
+            with (
+                self.subTest(expected_error=expected_error),
+                mock.patch.object(cli.sys, "stdin", SimpleNamespace(isatty=lambda: False)),
+                mock.patch.object(cli, "repo_root_from_cwd", return_value=Path("/tmp/temenos-test")),
+                mock.patch.object(cli, "load_app_metadata", return_value=metadata),
+                mock.patch.object(cli, "load_json_file", return_value=metadata),
+                mock.patch.object(cli.pack_validation, "verify_snapshot", return_value={}),
+                mock.patch.object(cli, "load_tee_measurements", return_value={"application_root_hash": "3" * 64}),
+                mock.patch.object(cli, "print_phase"),
+                mock.patch.object(cli, "require_azure_subscription_id", return_value="sub"),
+                mock.patch.object(cli, "run_checked", side_effect=[
+                    SimpleNamespace(stdout=json.dumps({"id": vault_id, "rbac": True})),
+                    *responses,
+                ]),
+                mock.patch.object(cli, "require_inventory_storage") as inventory,
+                mock.patch.object(cli.Deployer, "assert_available") as terraform,
+                mock.patch.object(cli, "resize_azure_disk") as resize,
+            ):
+                with self.assertRaisesRegex(cli.DeployerException, expected_error):
+                    cli.create_vm(
+                        azure_snp=True,
+                        resource_group="veritee-demo-rg",
+                        location="eastus",
+                        vm_name="veritee-demo",
+                        gallery_name="veritee_demo_gallery",
+                        approve_startup_secrets=True,
+                        hydrate_policy=False,
+                    )
+
+                inventory.assert_not_called()
+                terraform.assert_not_called()
+                resize.assert_not_called()
+
+    def test_startup_secret_grant_can_come_from_a_separate_role(self):
+        vault_id = "/subscriptions/sub/resourceGroups/vaults/providers/Microsoft.KeyVault/vaults/app-vault"
+        scope = vault_id + "/secrets/node-token"
+        permissions = {"value": [
+            {"actions": ["*"], "notActions": ["Microsoft.Authorization/roleAssignments/*"]},
+            {"actions": ["microsoft.authorization/roleassignments/write"], "notActions": []},
+        ]}
+        with mock.patch.object(cli, "run_checked", side_effect=[
+            SimpleNamespace(stdout=scope.lower() + "\n"),
+            SimpleNamespace(stdout=json.dumps(permissions)),
+        ]) as run:
+            cli.check_startup_secret_grants(vault_id, ["node-token"], "sub")
+
+        metadata_read, permissions_read = [call.args[0] for call in run.call_args_list]
+        self.assertIn(f"{scope}?api-version=2024-11-01", metadata_read)
+        self.assertEqual(metadata_read[metadata_read.index("--query") + 1], "id")
+        self.assertIn(
+            f"{scope}/providers/Microsoft.Authorization/permissions?api-version=2022-04-01",
+            permissions_read,
+        )
+
     def test_terraform_workdir_is_private(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             workdir = Path(tmpdir) / "deployment"

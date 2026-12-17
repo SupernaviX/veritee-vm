@@ -33,9 +33,13 @@ The guest starts Compose after all required values are available.
   separate resource group from the VM. Use a separate vault for TLS.
 - The identity uploading values needs secret write access such as
   `Key Vault Secrets Officer`. The identity deploying the VM needs to read
-  the vault resource and create and remove `Key Vault Secrets User` role
-  assignments at the secret scopes. These assignments go to the VM's
-  system-assigned identity. [Azure Key Vault RBAC](https://learn.microsoft.com/en-us/azure/key-vault/general/rbac-guide)
+  the vault and secret resource metadata and create and remove
+  `Key Vault Secrets User` role assignments at the secret scopes. Before
+  converting or uploading the VHD, `create-vm` checks each name and the Azure
+  CLI identity's available role assignment permissions through Azure Resource
+  Manager. Secret values are fetched by the VM's system-assigned identity at
+  boot. Azure evaluates any conditions when it creates the assignments.
+  [Azure Key Vault RBAC](https://learn.microsoft.com/en-us/azure/key-vault/general/rbac-guide)
 - The guest needs HTTPS access to the vault's public Azure endpoint.
   Packaging adds that destination to the platform egress policy. The app
   receives the files and uses its regular network restrictions.
