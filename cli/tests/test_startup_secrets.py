@@ -32,14 +32,6 @@ class StartupSecretsTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "separate app secret store"):
             secrets.parse_config({secrets.FIELD: CONFIG, "tls_keyvault_name": "app-vault"})
 
-    def test_deployment_must_approve_the_exact_references(self):
-        secrets.require_deployment_approval(CONFIG, ["app-vault/backup-key", "app-vault/node-token"])
-        for names in (None, ["app-vault/node-token"], ["tls-vault/backup-key", "app-vault/node-token"]):
-            with self.subTest(names=names), self.assertRaisesRegex(ValueError, "must approve exactly"):
-                secrets.require_deployment_approval(CONFIG, names)
-        with self.assertRaisesRegex(ValueError, "must approve exactly"):
-            secrets.require_deployment_approval(None, ["app-vault/node-token"])
-
     def test_unapproved_guest_requests_no_token_or_secret(self):
         with mock.patch.object(secrets, "read_json", return_value={"tagsList": []}) as read:
             with self.assertRaisesRegex(RuntimeError, "approval.*does not match"):

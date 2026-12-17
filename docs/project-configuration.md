@@ -70,35 +70,9 @@ files placed inside a project can change its measured application root.
 
 ## Startup secrets
 
-Declare the Azure Key Vault and secret names in the project's `metadata.json`.
-Use an RBAC-enabled app vault separate from the TLS vault.
-
-```json
-{
-  "startup_secrets": {
-    "provider": "azure_key_vault",
-    "vault_name": "my-app-secrets",
-    "secret_names": ["node-api-key"]
-  }
-}
-```
-
-Package the project as usual. Approve each `vault/name` pair when deploying.
-
-```sh
-veritee create-vm --azuresnp --startup-secret my-app-secrets/node-api-key
-```
-
-The VM identity gets read access to those secrets. Veritee checks that the
-runtime directory is on tmpfs, then fetches the latest values at boot.
-It mounts each as a read-only file in the Compose `app` service
-under `/run/secrets/<name>`. A failed fetch stops startup. Azure and the vault
-admins are trusted with the values.
-
-Warden's bundled VM checkout must support the same startup recipe for
-registration. The provider, vault and names are measured with the app disk.
-Changing a value takes effect on the next boot. Changing the declaration
-requires repackaging and registration.
+Use `metadata.json` to declare which Azure Key Vault secrets the app needs
+before startup. The deployment approves the packaged list, and the app reads
+the values from `/run/secrets/`. [Setup guide and example](startup-secrets.md)
 
 When updating a Warden's bundled VM checkout to this layout, its
 `run_deployer_app_disk` template argument in `src/routes/os.rs` must change from

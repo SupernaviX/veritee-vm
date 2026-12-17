@@ -4186,6 +4186,20 @@ def azure_operator(subscription_id: str) -> dict[str, str]:
     }
 
 
+def confirm_startup_secret_access(config: dict, approved: bool) -> None:
+    typer.echo(f"Startup secret grants for {config['vault_name']}")
+    for name in config["secret_names"]:
+        typer.echo(f"  {name}")
+    if approved:
+        return
+    if not sys.stdin.isatty():
+        raise typer.BadParameter(
+            "--approve-startup-secrets is required for a non-interactive deployment with startup secrets"
+        )
+    if not typer.confirm("Grant the VM read access to these secrets?", default=False):
+        raise typer.Abort()
+
+
 def resolve_startup_secret_vault(name: str, subscription_id: str) -> str:
     result = run_checked([
         "az", "keyvault", "show", "--name", name, "--subscription", subscription_id,
@@ -6160,7 +6174,9 @@ def create_vm(
         ),
     ] = None,
     tls_keyvault_name: Annotated[Optional[str], typer.Option("--tls-keyvault-name", help="Azure Key Vault name for azure_vault TLS mode")] = None,
-    startup_secret: Annotated[Optional[list[str]], typer.Option("--startup-secret", help="Approve a packaged vault/name pair for startup. Repeat for each secret.")] = None,
+    approve_startup_secrets: Annotated[bool, typer.Option(
+        "--approve-startup-secrets", help="Approve the packaged startup secret grants without a prompt."
+    )] = False,
     vm_name: Annotated[Optional[str], typer.Option(help="Azure VM name for this immutable deployment")] = None,
     gallery_name: Annotated[Optional[str], typer.Option(help="Azure Compute Gallery name for this immutable deployment")] = None,
     resume_deployment_id: Annotated[Optional[str], typer.Option("--resume-deployment-id", help="Resume interrupted provisioning from its local Terraform state, only before any VM has been created")] = None,
@@ -6225,11 +6241,12 @@ def create_vm(
     packaged_metadata = load_json_file(metadata_file)
     try:
         secret_config = startup_secrets.parse_config(packaged_metadata)
-        startup_secrets.require_deployment_approval(secret_config, startup_secret)
     except ValueError as error:
         raise DeployerException(str(error)) from error
-    if secret_config is not None and input_snapshot is None:
-        raise DeployerException("Repackage the image to record its startup secret inputs")
+    if secret_config is not None:
+        if input_snapshot is None:
+            raise DeployerException("Repackage the image to record its startup secret inputs")
+        confirm_startup_secret_access(secret_config, approve_startup_secrets)
     if hydrate_policy:
         attestation_domain_name = resolve_optional_deployment_attestation_domain(
             metadata_file,

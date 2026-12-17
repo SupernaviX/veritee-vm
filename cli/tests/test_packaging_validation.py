@@ -356,6 +356,47 @@ class PackagingValidationTests(unittest.TestCase):
         subscription.assert_not_called()
         conversion.assert_not_called()
 
+    def test_create_vm_confirms_the_packaged_vault_and_names_before_deployment(self):
+        self.metadata["startup_secrets"] = {
+            "provider": "azure_key_vault",
+            "vault_name": "app-vault",
+            "secret_names": ["node-token", "backup-key"],
+        }
+        self.write_metadata()
+        self.snapshot().parent.rename(self.directory / cli.DAPP_OUTPUT_DIR)
+
+        class ContinueDeployment(Exception):
+            pass
+
+        cases = [
+            (True, False, True, ContinueDeployment),
+            (True, False, False, cli.typer.Abort),
+            (False, False, False, cli.typer.BadParameter),
+            (False, True, False, ContinueDeployment),
+        ]
+        for interactive, approved, answer, expected in cases:
+            with (
+                self.subTest(interactive=interactive, approved=approved, answer=answer),
+                mock.patch.object(cli, "repo_root_from_cwd", return_value=self.directory),
+                mock.patch.object(cli.sys.stdin, "isatty", return_value=interactive),
+                mock.patch.object(cli.typer, "echo") as echo,
+                mock.patch.object(cli.typer, "confirm", return_value=answer) as confirm,
+                mock.patch.object(
+                    cli, "resolve_optional_deployment_attestation_domain", side_effect=ContinueDeployment,
+                ) as proceed,
+                mock.patch.object(cli, "require_azure_subscription_id") as subscription,
+                self.assertRaises(expected),
+            ):
+                cli.create_vm(azure_snp=True, approve_startup_secrets=approved)
+            self.assertEqual(echo.call_args_list, [
+                mock.call("Startup secret grants for app-vault"),
+                mock.call("  backup-key"),
+                mock.call("  node-token"),
+            ])
+            self.assertEqual(confirm.call_count, int(interactive and not approved))
+            self.assertEqual(proceed.call_count, int(expected is ContinueDeployment))
+            subscription.assert_not_called()
+
     def test_packaging_records_the_frozen_inputs_next_to_outputs_and_never_embeds_certs(self):
         selected = {"os_key": "e" * 64, "network": "preprod", "registry_address": "f" * 64,
             "entry": {"release_version": "0.5.3", "pcr4": "d" * 64},

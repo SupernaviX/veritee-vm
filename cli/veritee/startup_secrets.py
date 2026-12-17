@@ -67,18 +67,6 @@ def approval_digest(config):
     return hashlib.sha256(config_bytes(config)).hexdigest()
 
 
-def require_deployment_approval(config, approved):
-    expected = (
-        {f"{config['vault_name']}/{name}" for name in config["secret_names"]}
-        if config is not None
-        else set()
-    )
-    if expected != set(approved or ()):
-        raise ValueError(
-            "--startup-secret must approve exactly the vault/name pairs in packaged startup_secrets"
-        )
-
-
 def stage_launcher(directory, launcher, config):
     main = directory / "main"
     if directory.is_symlink() or main.is_symlink():
