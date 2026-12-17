@@ -268,9 +268,14 @@ resource "azurerm_linux_virtual_machine" "temen_os_vm" {
     public_key = tls_private_key.example_ssh.public_key_openssh
   }
 
-  tags = var.tls_keyvault_name == "" ? {} : {
-    temenos_tls_keyvault_name = var.tls_keyvault_name
-  }
+  tags = merge(
+    var.tls_keyvault_name == "" ? {} : {
+      temenos_tls_keyvault_name = var.tls_keyvault_name
+    },
+    var.startup_secrets == null ? {} : {
+      temenos_startup_secrets_sha256 = var.startup_secrets.approval_sha256
+    }
+  )
 
   depends_on = [azurerm_shared_image_version.temen_os_image_version]
 
@@ -289,4 +294,14 @@ resource "azurerm_role_assignment" "tls_keyvault_secrets_user" {
       error_message = "Azure Key Vault ${var.tls_keyvault_name} was not found or is not visible in this subscription. Create/upload it first with veritee upload-tls-certs, or pass the correct --tls-keyvault-name."
     }
   }
+}
+
+resource "azurerm_role_assignment" "startup_secret_reader" {
+  for_each = var.startup_secrets == null ? toset([]) : toset(var.startup_secrets.names)
+
+  scope                = "${var.startup_secrets.vault_id}/secrets/${each.key}"
+  role_definition_name = "Key Vault Secrets User"
+  principal_id         = azurerm_linux_virtual_machine.temen_os_vm.identity[0].principal_id
+  principal_type       = "ServicePrincipal"
+  description          = "Veritee startup secrets for ${var.deployment_tags["temenos_deployment_id"]}"
 }

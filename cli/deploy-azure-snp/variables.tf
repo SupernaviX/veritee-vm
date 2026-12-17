@@ -87,3 +87,13 @@ variable "tls_keyvault_name" {
     error_message = "Azure Key Vault name must be empty or 3-24 lowercase characters, start with a letter, end with a letter or digit, contain only letters, digits, and hyphens, and not contain consecutive hyphens."
   }
 }
+
+variable "startup_secrets" {
+  type = object({
+    vault_id        = string
+    names           = list(string)
+    approval_sha256 = string
+  })
+  default     = null
+  description = "Approved app secret names and the measured declaration digest."
+}

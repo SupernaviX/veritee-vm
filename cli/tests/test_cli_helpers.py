@@ -1179,6 +1179,39 @@ class AzureDeploymentInventoryTests(unittest.TestCase):
         self.assertEqual(run.call_count, 2)
         self.assertFalse(any("delete" in call.args[0] for call in run.call_args_list))
 
+    def test_startup_secret_cleanup_removes_only_the_named_deployment_grants(self):
+        group = self._resource_group()
+        vault_id = "/subscriptions/sub/resourceGroups/vaults/providers/Microsoft.KeyVault/vaults/app-vault"
+        group["tags"].update({
+            cli.startup_secrets.VAULT_TAG: vault_id,
+            "temenos_vm_principal_id": "principal-id",
+        })
+        scope = vault_id + "/secrets/node-token"
+        role_id = scope + "/providers/Microsoft.Authorization/roleAssignments/fixture"
+        grant = {
+            "principalId": "principal-id",
+            "roleDefinitionId": "/roleDefinitions/" + cli.startup_secrets.SECRETS_USER_ROLE_ID,
+            "scope": scope,
+            "id": role_id,
+            "description": "Veritee startup secrets for " + group["tags"][cli.VERITEE_DEPLOYMENT_ID_TAG],
+        }
+        unrelated = [
+            {**grant, "principalId": "someone-else"},
+            {**grant, "scope": vault_id},
+            {**grant, "description": None},
+            {**grant, "roleDefinitionId": "/roleDefinitions/other-role"},
+        ]
+        with mock.patch.object(cli, "run_checked", side_effect=[
+            SimpleNamespace(stdout=json.dumps([grant, *unrelated])),
+            SimpleNamespace(stdout=""),
+        ]) as run:
+            self.assertTrue(cli.remove_startup_secret_role_assignments(group, "sub"))
+        delete = run.call_args_list[1].args[0]
+        self.assertEqual(delete[4:delete.index("--subscription")], ["--ids", role_id])
+        with mock.patch.object(cli, "run_checked", return_value=SimpleNamespace(stdout="[]")) as run:
+            self.assertFalse(cli.remove_startup_secret_role_assignments(group, "sub"))
+        run.assert_called_once()
+
     def test_resource_group_delete_uses_no_wait_and_polls(self):
         with (
             mock.patch.object(cli, "run_checked", return_value=SimpleNamespace(stdout="")) as run,

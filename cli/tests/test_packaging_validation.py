@@ -13,6 +13,7 @@ from typer.testing import CliRunner
 
 from veritee import cli
 from veritee import packaging_validation as validation
+from veritee import startup_secrets
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -38,6 +39,30 @@ class PackagingValidationTests(unittest.TestCase):
     def write_metadata(self):
         (self.app / "metadata.json").write_text(json.dumps(self.metadata) + "\n")
 
+    def test_startup_secret_declaration_replays_with_packaged_metadata(self):
+        self.metadata["startup_secrets"] = {
+            "provider": "azure_key_vault", "vault_name": "app-vault",
+            "secret_names": ["node-token"],
+        }
+        self.write_metadata()
+        self.check()
+        with cli.prepared_app_build_source(self.app, tls_mode="internal", tls_keyvault_name=None) as (staged, metadata):
+            first = Path(staged)
+            self.assertIn({"host": "app-vault.vault.azure.net", "ports": [443]}, metadata["platform_outbound"])
+            self.assertEqual(metadata["outbound"], [])
+            inputs = {path: (first / path).read_bytes() for path in (
+                "metadata.json", "run.d/main", "run.d/.veritee-main", "run.d/.veritee-startup-secrets.json",
+            )}
+        # Warden starts from its template and overrides the same submitted bytes.
+        replay = self.directory / "replay"
+        shutil.copytree(ROOT / "examples/dapp", replay)
+        (replay / "metadata.json").write_bytes(inputs["metadata.json"])
+        for path in (cli.DAPP_CADDYFILE_TEMPLATE, cli.DAPP_DOCKER_COMPOSE):
+            (replay / path).write_bytes((self.app / path).read_bytes())
+        with cli.prepared_app_build_source(replay, tls_mode="internal", tls_keyvault_name=None) as (staged, _):
+            for path, data in inputs.items():
+                self.assertEqual((Path(staged) / path).read_bytes(), data)
+        self.assertFalse((self.app / "run.d/main").exists())
     def check(self, **kwargs):
         return cli.validate_dapp_packaging(
             self.app, self.metadata, tls_mode="internal", tls_keyvault_name=None,
