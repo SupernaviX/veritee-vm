@@ -11,8 +11,7 @@
         "/holdings-rest-api/v1/holdings",
         "/holdings-rest-api/v1/sessions/close",
         "/holdings-evm-rpc/v1/bind",
-        "/holdings-evm-rpc/v1/tokens",
-        "/ops/node-url"
+        "/holdings-evm-rpc/v1/tokens"
     ],
     "outbound": [
         {
@@ -27,5 +26,10 @@
             "host": "umbra-db-snapshots.storage.googleapis.com",
             "ports": [443]
         }
-    ]
+    ],
+    "startup_secrets": {
+        "provider": "azure_key_vault",
+        "vault_name": "umbradb-preprod-secrets",
+        "secret_names": ["node-url"]
+    }
 }

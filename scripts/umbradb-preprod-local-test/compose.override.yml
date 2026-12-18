@@ -7,7 +7,7 @@
 #   DNS server, does not);
 # - app gets the proxy variables that the guest's setup adds to it (measured_setup's docker-compose.temenos-egress.yml);
 # - guest-attestation (it needs the VM's TPM) does not run;
-# - node-url runs in the real guest-attestation image (it needs its cryptography package), from Veritee's registry;
+# - the startup secret node-url is a copy of the local URL file, mounted where the guest's launcher puts it;
 # - the other images are local tags, and Caddy listens on loopback ports only.
 services:
   guest-attestation:
@@ -32,18 +32,13 @@ services:
       HTTPS_PROXY: http://egress-proxy:18080
       http_proxy: http://egress-proxy:18080
       https_proxy: http://egress-proxy:18080
-      NO_PROXY: "127.0.0.1,168.63.129.16,169.254.169.254,::1,attestation,localhost,app,caddy,db,guest-attestation,node-url,persist-init,rpc-forwarder"
-      no_proxy: "127.0.0.1,168.63.129.16,169.254.169.254,::1,attestation,localhost,app,caddy,db,guest-attestation,node-url,persist-init,rpc-forwarder"
+      NO_PROXY: "127.0.0.1,168.63.129.16,169.254.169.254,::1,attestation,localhost,app,caddy,db,guest-attestation,persist-init,rpc-forwarder"
+      no_proxy: "127.0.0.1,168.63.129.16,169.254.169.254,::1,attestation,localhost,app,caddy,db,guest-attestation,persist-init,rpc-forwarder"
     networks:
       proxy-hop: {}
     volumes:
       - ${UMBRADB_SCRATCH}/persist/snapshot:/snapshot
-      - ${UMBRADB_SCRATCH}/persist/node:/node:ro
-
-  node-url:
-    image: ${GUEST_IMAGE}
-    volumes:
-      - ${UMBRADB_SCRATCH}/persist/node:/node
+      - ${UMBRADB_SCRATCH}/secrets/node-url:/run/secrets/node-url:ro
 
   egress-proxy:
     image: ${PYTHON_IMAGE}

@@ -1,7 +1,7 @@
 # UmbraDB (Preprod)
 
 The Veritee project for UmbraDB on Midnight preprod: `projects/umbradb-preprod`. It is `projects/umbradb-preview` with
-the network, node, hostnames, database name and disk size changed and the `node-url` service added. It runs the same
+the network, node, hostnames, database name and disk size changed, and the node's URL from Key Vault. It runs the same
 pinned image and base OS.
 [umbradb-preview.md](umbradb-preview.md) describes the services, what is measured, the snapshot restore, readiness and
 the trust limits; all of it applies here. This page covers only what differs. When one project's Compose file or
@@ -10,41 +10,27 @@ Caddyfile changes, change the other's too.
 ## The node's URL
 
 Preprod's node, `rpc.midnight-preprod.blockfrost.io`, needs an API key in its URL. The Compose file is measured, sent at
-registration and in a public repository, so the URL is not in it. The operator sends it to the running deployment,
-through the attested channel, after registration. This is interim: once Veritee lets a project extend `run.d/main`, the
-URL can come from Key Vault.
+registration and in a public repository, so the URL is not in it. It is a Veritee startup secret
+([startup-secrets.md](startup-secrets.md)): `metadata.json` declares the Key Vault `umbradb-preprod-secrets` and the
+secret `node-url`, which holds the whole URL, `wss://rpc.midnight-preprod.blockfrost.io/?project_id=...`.
 
-- **`node-url`** (Compose file) takes the URL at `/ops/node-url`. Only the attested proxy reaches that path; the public
-  site answers 404. The message is signed with the operator's Ed25519 key, whose public half is `OPERATOR_PUBLIC_KEY` in
-  the Compose file, over a nonce used once.
-- It keeps a URL only if it is `wss://` on the measured host and the node accepts a WebSocket with it. A wrong URL or
-  key is refused with the reason, and nothing changes.
-- `app` waits for the URL, so nothing is restored or synced before it is sent.
-- The URL is in `/mnt/persist/umbradb/node/url`, so a reboot does not need it again. That disk is not encrypted yet, so
-  the operators can read the key; that is accepted.
-
-The host is measured (`outbound` in `metadata.json`, `NODE_HOST`, the forwarder's `DESTINATION` and its network alias).
-A new key needs only a new message; another provider needs a new package, deployment and registration.
-
-### Sending it
+- At boot the guest fetches the secret with the VM's managed identity and mounts it read-only at
+  `/run/secrets/node-url` in `app`. Nothing starts if it cannot fetch it. `create-vm` grants the VM's identity
+  `Key Vault Secrets User` on the secret (`--approve-startup-secrets` when not interactive); `destroy-vm` removes it.
+- Before the restore, `app` checks that the URL is `wss://` on the measured host and that the node accepts a WebSocket
+  with it. Otherwise it logs the reason (never the URL) and stops, and Docker starts it again in about 30 s. Without
+  this, a wrong URL would make the restore fail, and UmbraDB would sync from 0.
+- To change the key, put a new version of the secret in the vault and restart the VM. Another vault, secret name or
+  provider host needs a new package, deployment and registration.
 
 ```sh
-# Once: the operator's key. Put the printed public half in OPERATOR_PUBLIC_KEY before packaging.
-cli/env/bin/python scripts/umbradb-preprod-node-url.py keygen
-
-# The whole URL, wss://rpc.midnight-preprod.blockfrost.io/?project_id=..., in ~/.config/veritee/umbradb-preprod-node-url
-# (mode 0600).
-cli/env/bin/python scripts/umbradb-preprod-node-url.py send \
-  --server https://attestation.preprod.umbradb-tee.zkdojo.com/tee_attestation \
-  --warden https://staging.warden.wastedp.io \
-  --dapp-id <registered entry> --expected-application-id <application id>
+url_file=~/.config/veritee/umbradb-preprod-node-url   # the whole URL, mode 0600
+az keyvault secret set --vault-name umbradb-preprod-secrets --name node-url \
+  --file "$url_file" --encoding utf-8 --output none
 ```
 
-`send` stops before sending anything unless the Warden verifies the deployment against that registration. So the order
-is: `create-vm`, DNS, register, send the URL, wait for the restore.
-
-Send the URL again, the same or a new one, to replace the key or to restart UmbraDB. UmbraDB stops for good when the
-node refuses its key, and this is the way to start it again without a VM shell.
+The host is measured (`outbound` in `metadata.json`, the check in the Compose file, the forwarder's `DESTINATION` and
+its network alias). The vault's host is added to the platform's egress at packaging; `app` cannot reach it.
 
 ## Measured on 2026-12-15
 
@@ -62,13 +48,13 @@ The local test, with the pinned image, the snapshot at height 3,847,562 and a de
 ## Local test
 
 `scripts/umbradb-preprod-local-test/run.sh` has the preview test's commands. It uses its own Compose project and ports
-(18444 and 18081), so both can run at once. The scratch directory is in `/var/tmp` (`TMPDIR` overrides it) and needs
+(18444 and 18081), so both can run at once. It mounts the URL file above (`NODE_URL_FILE` overrides it) where the
+guest mounts the secret. The scratch directory is in `/var/tmp` (`TMPDIR` overrides it) and needs
 room for the decompressed snapshot and the database.
 
 ```sh
 UMBRADB_BUILD=0 UMBRADB_IMAGE=ghcr.io/midnightntwrk/umbradb-veritee@sha256:<digest> \
   scripts/umbradb-preprod-local-test/run.sh up
-scripts/umbradb-preprod-local-test/run.sh node      # send the node's URL (from the file above), without attestation
 scripts/umbradb-preprod-local-test/run.sh restore   # wait for "outcome":"restored"
 scripts/umbradb-preprod-local-test/run.sh check
 scripts/umbradb-preprod-local-test/run.sh down

@@ -35,11 +35,6 @@ preprod.umbradb-tee.zkdojo.com {
 		respond 404
 	}
 
-	# Operational endpoints (sending secrets to the app): attested proxy only.
-	handle /ops/* {
-		respond 404
-	}
-
 	# The module API, with its docs at /docs (apiDocs: "ui").
 	handle {
 		reverse_proxy {$APP_UPSTREAM}
@@ -48,10 +43,5 @@ preprod.umbradb-tee.zkdojo.com {
 
 # Forward the host's attested proxy requests to the private app network.
 http://:8080 {
-	handle /ops/node-url {
-		reverse_proxy node-url:8090
-	}
-	handle {
-		reverse_proxy {$APP_UPSTREAM}
-	}
+	reverse_proxy {$APP_UPSTREAM}
 }
