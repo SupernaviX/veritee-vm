@@ -36,15 +36,15 @@ must use the same `--app-dir` as packaging.
 - **`caddy`** serves the module API at `/`, with Swagger UI at `/docs`, and the admin endpoints (`/status`,
   `/health/*`) at `/admin/`. `/admin/config` answers 404, as on the umbradb team's own host. The attested proxy
   reaches the API through Caddy's loopback port 8080.
-- **Holdings** (`/holdings-rest-api/v1/…`, the cft-client test token by default, with the `oz-cft` and `passport`
-  sources): opening a session (`POST /holdings-rest-api/v1/sessions/open`) carries a holder's secret keys (a
+- **Holdings** (`/holdings/…`, the cft-client test token by default, with the `oz-cft` and `passport`
+  sources): opening a session (`POST /holdings/sessions/open`) carries a holder's secret keys (a
   Passport account's X25519 secrets among them). So the public site answers it 404, and `proxy_allowed_paths` admits
-  it through the attested proxy only. The proxy also admits `sources`, `holdings` and `sessions/close`, which the
+  it through the attested proxy only. The proxy also admits `sources`, `POST /holdings` and `sessions/close`, which the
   public site serves too.
 - **MetaMask** (`holdings-evm-rpc`): an open session's token binds it to an EVM address
-  (`POST /holdings-evm-rpc/v1/bind`) and lists its tokens (`POST /holdings-evm-rpc/v1/tokens`). Both take the token
+  (`POST /evm-rpc/bind`) and lists its tokens (`POST /evm-rpc/tokens`). Both take the token
   in the body; the proxy admits them and the public site serves them. MetaMask then calls
-  `POST /holdings-evm-rpc/v1/rpc/<token>`, which `bind` answers under `UMBRADB_PUBLIC_URL`. A wallet takes only a URL,
+  `POST /evm-rpc/rpc/<token>`, which `bind` answers under `UMBRADB_PUBLIC_URL`. A wallet takes only a URL,
   so this route is on the public site only: `proxy_allowed_paths` matches whole paths. The token is in the path,
   which Caddy does not log by default.
 
