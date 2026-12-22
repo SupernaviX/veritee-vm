@@ -41,6 +41,11 @@ must use the same `--app-dir` as packaging.
   Passport account's X25519 secrets among them). So the public site answers it 404, and `proxy_allowed_paths` admits
   it through the attested proxy only. The proxy also admits `sources`, `POST /holdings` and `sessions/close`, which the
   public site serves too.
+- **The attested proxy** admits every route of the image's module API (its `/openapi.json`; 18 at UmbraDB 0.10.0):
+  the chain, contracts, unshielded and token-metadata reads besides holdings and MetaMask, so a client that verified
+  the attestation reads chain data over the same channel. It reaches only Caddy's `:8080` site, which serves no
+  `/admin/` endpoint. A route with a parameter in its path cannot be listed, as `proxy_allowed_paths` matches whole
+  paths. A new image's routes are listed again from its `/openapi.json`. The preprod project has the same list.
 - **MetaMask** (`holdings-evm-rpc`): an open session's token binds it to an EVM address
   (`POST /evm-rpc/bind`) and lists its tokens (`POST /evm-rpc/tokens`). Both take the token
   in the body; the proxy admits them and the public site serves them. MetaMask then calls
