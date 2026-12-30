@@ -45,7 +45,7 @@ services:
       - -u
       - /egress-proxy.py
       - rpc.preview.midnight.network:443
-      - snapshots.umbradb.zkdojo.com:443
+      - snapshots.umbradb.com:443
       - umbra-db-snapshots.storage.googleapis.com:443
     volumes:
       - ${EGRESS_PROXY_SCRIPT}:/egress-proxy.py:ro

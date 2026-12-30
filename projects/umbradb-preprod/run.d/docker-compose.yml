@@ -77,7 +77,7 @@ services:
       - /mnt/persist/umbradb:/persist
       - pg_socket:/var/run/postgresql
 
-  # Answers for rpc.midnight-preprod.blockfrost.io on the app's network and tunnels each connection to it through the
+  # Answers for rpc.preprod.shielded.tools on the app's network and tunnels each connection to it through the
   # measured egress proxy; TLS stays end to end between UmbraDB and the node.
   rpc-forwarder:
     image: guest-attestation
@@ -90,7 +90,7 @@ services:
         import contextlib
         import logging
 
-        DESTINATION = "rpc.midnight-preprod.blockfrost.io:443"
+        DESTINATION = "rpc.preprod.shielded.tools:443"
         PROXY_HOST = "egress-proxy"
         PROXY_PORT = 18080
         CONNECT_TIMEOUT = 15
@@ -164,7 +164,7 @@ services:
     networks:
       constrained-app:
         aliases:
-          - rpc.midnight-preprod.blockfrost.io
+          - rpc.preprod.shielded.tools
 
   caddy:
     image: caddy
@@ -202,21 +202,21 @@ services:
     restart: unless-stopped
     environment:
       UMBRADB_NETWORK: preprod
-      # UMBRADB_NODE_URL holds an API key, so it is not here: the guest fetches the startup secret node-url from Key
-      # Vault (metadata.json startup_secrets) and mounts it at /run/secrets/node-url, and the command reads it.
+      # rpc-forwarder answers for this host name and tunnels to it, so TLS still ends at the node.
+      UMBRADB_NODE_URL: wss://rpc.preprod.shielded.tools
       # The db service's socket, with peer authentication as the umbradb role; no password.
       UMBRADB_DB_HOST: /var/run/postgresql
       UMBRADB_DB_USER: umbradb
       UMBRADB_DB_NAME: umbradb_preprod
       # The index names the newest snapshot of each network with its SHA-256 and a signed download link.
-      UMBRADB_SNAPSHOT_INDEX: https://snapshots.umbradb.zkdojo.com/snapshots.json
+      UMBRADB_SNAPSHOT_INDEX: https://snapshots.umbradb.com/snapshots.json
       UMBRADB_SNAPSHOT_DIR: /snapshot
       # Caddy serves the API at / (APP_UPSTREAM) and the admin endpoints at /admin/ (Caddyfile.template).
       UMBRADB_LISTEN_API: 0.0.0.0:8091
       UMBRADB_LISTEN_ADMIN: 0.0.0.0:8081
       UMBRADB_API_DOCS: ui
       # holdings-evm-rpc puts this in the MetaMask RPC URLs it hands out: keep it the Caddyfile's API host.
-      UMBRADB_PUBLIC_URL: https://preprod.umbradb-tee.zkdojo.com
+      UMBRADB_PUBLIC_URL: https://preprod-tee.umbradb.com
     # A new database's first state is the newest snapshot from the umbradb host, restored by the image's
     # restore-snapshot.mjs (`umbradb restore`, checked against the node). The download uses the egress proxy that the
     # guest configures for app; the node goes through rpc-forwarder. It writes /snapshot/done whatever happens, and
@@ -224,35 +224,10 @@ services:
     # left as it is. A restore stopped part-way leaves no done file, and the next start begins it again.
     # depends_on orders only `docker compose up`; at a reboot Docker restarts db and app together, and UmbraDB refuses
     # (and stays refused) when its database is not there yet. So wait for PostgreSQL's socket.
-    # A wrong URL would make the restore fail, and UmbraDB would then sync from 0: so the command first checks that the
-    # node accepts a WebSocket with it (through rpc-forwarder, as UmbraDB connects), and otherwise stops without
-    # restoring, and Docker tries again. To change the URL, put a new version of the secret in Key Vault and restart the
-    # VM. The check prints the reason, never the URL.
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
         trap 'exit 0' TERM INT
-        UMBRADB_NODE_URL="$$(cat /run/secrets/node-url)" || exit 1
-        export UMBRADB_NODE_URL
-        node -e '
-        const https = require("node:https");
-        const crypto = require("node:crypto");
-        const HOST = "rpc.midnight-preprod.blockfrost.io";
-        const refuse = (reason) => { console.error("the node URL was refused: " + reason); process.exit(1); };
-        let url;
-        try { url = new URL(process.env.UMBRADB_NODE_URL); } catch { refuse("it is not a URL"); }
-        if (url.protocol !== "wss:" || url.host !== HOST) refuse("it is not on wss://" + HOST);
-        const request = https.request({
-            host: HOST, port: 443, path: url.pathname + url.search, timeout: 15000,
-            headers: { Connection: "Upgrade", Upgrade: "websocket", "Sec-WebSocket-Version": "13",
-                "Sec-WebSocket-Key": crypto.randomBytes(16).toString("base64") },
-        });
-        request.on("upgrade", (response, socket) => { socket.destroy(); process.exit(0); });
-        request.on("response", (response) => refuse("the node answered HTTP " + response.statusCode));
-        request.on("timeout", () => request.destroy(Object.assign(new Error(), { code: "ETIMEDOUT" })));
-        request.on("error", (error) => refuse("the node could not be reached: " + (error.code || "error")));
-        request.end();
-        ' || { sleep 30 & wait $$!; exit 1; }
         if [ ! -e /snapshot/done ]; then
             node /app/restore-snapshot.mjs &
             restore=$$!

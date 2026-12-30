@@ -7,8 +7,7 @@
 #   DNS server, does not);
 # - app gets the proxy variables that the guest's setup adds to it (measured_setup's docker-compose.temenos-egress.yml);
 # - guest-attestation (it needs the VM's TPM) does not run;
-# - the startup secret node-url is a copy of the local URL file, mounted where the guest's launcher puts it;
-# - the other images are local tags, and Caddy listens on loopback ports only.
+# - images are local tags, and Caddy listens on loopback ports only.
 services:
   guest-attestation:
     profiles: [vm-only]
@@ -38,7 +37,6 @@ services:
       proxy-hop: {}
     volumes:
       - ${UMBRADB_SCRATCH}/persist/snapshot:/snapshot
-      - ${UMBRADB_SCRATCH}/secrets/node-url:/run/secrets/node-url:ro
 
   egress-proxy:
     image: ${PYTHON_IMAGE}
@@ -46,8 +44,8 @@ services:
       - python3
       - -u
       - /egress-proxy.py
-      - rpc.midnight-preprod.blockfrost.io:443
-      - snapshots.umbradb.zkdojo.com:443
+      - rpc.preprod.shielded.tools:443
+      - snapshots.umbradb.com:443
       - umbra-db-snapshots.storage.googleapis.com:443
     volumes:
       - ${EGRESS_PROXY_SCRIPT}:/egress-proxy.py:ro

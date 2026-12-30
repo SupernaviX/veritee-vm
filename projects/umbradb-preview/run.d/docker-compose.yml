@@ -210,14 +210,14 @@ services:
       UMBRADB_DB_USER: umbradb
       UMBRADB_DB_NAME: umbradb_preview
       # The index names the newest snapshot of each network with its SHA-256 and a signed download link.
-      UMBRADB_SNAPSHOT_INDEX: https://snapshots.umbradb.zkdojo.com/snapshots.json
+      UMBRADB_SNAPSHOT_INDEX: https://snapshots.umbradb.com/snapshots.json
       UMBRADB_SNAPSHOT_DIR: /snapshot
       # Caddy serves the API at / (APP_UPSTREAM) and the admin endpoints at /admin/ (Caddyfile.template).
       UMBRADB_LISTEN_API: 0.0.0.0:8091
       UMBRADB_LISTEN_ADMIN: 0.0.0.0:8081
       UMBRADB_API_DOCS: ui
       # holdings-evm-rpc puts this in the MetaMask RPC URLs it hands out: keep it the Caddyfile's API host.
-      UMBRADB_PUBLIC_URL: https://preview.umbradb-tee.zkdojo.com
+      UMBRADB_PUBLIC_URL: https://preview-tee.umbradb.com
     # A new database's first state is the newest snapshot from the umbradb host, restored by the image's
     # restore-snapshot.mjs (`umbradb restore`, checked against the node). The download uses the egress proxy that the
     # guest configures for app; the node goes through rpc-forwarder. It writes /snapshot/done whatever happens, and

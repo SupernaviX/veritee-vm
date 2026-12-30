@@ -41,11 +41,13 @@ must use the same `--app-dir` as packaging.
   Passport account's X25519 secrets among them). So the public site answers it 404, and `proxy_allowed_paths` admits
   it through the attested proxy only. The proxy also admits `sources`, `POST /holdings` and `sessions/close`, which the
   public site serves too.
-- **The attested proxy** admits every route of the image's module API (its `/openapi.json`; 18 at UmbraDB 0.10.0):
+- **The attested proxy** admits every route of the image's module API (its `/openapi.json`; 18 at UmbraDB 0.20.0):
   the chain, contracts, unshielded and token-metadata reads besides holdings and MetaMask, so a client that verified
   the attestation reads chain data over the same channel. It reaches only Caddy's `:8080` site, which serves no
   `/admin/` endpoint. A route with a parameter in its path cannot be listed, as `proxy_allowed_paths` matches whole
   paths. A new image's routes are listed again from its `/openapi.json`. The preprod project has the same list.
+  The proxy returns only the status, `Content-Type` and body, so `GET /contracts/state` through it needs `format=json`:
+  its default binary answer names its blocks in `X-Umbra-…` headers, which the proxy drops.
 - **MetaMask** (`holdings-evm-rpc`): an open session's token binds it to an EVM address
   (`POST /evm-rpc/bind`) and lists its tokens (`POST /evm-rpc/tokens`). Both take the token
   in the body; the proxy admits them and the public site serves them. MetaMask then calls
@@ -61,8 +63,8 @@ Both `db` and `app` have a 60-second stop grace period, so the height in progres
    `umbradb-veritee/*` tags; the publish run's summary gives the digest) that has `/app/restore-snapshot.mjs` and a
    configuration loading every module the current snapshots name. The image is public on GHCR.
 2. Check the hostnames in `run.d/Caddyfile.template` and the API's in `UMBRADB_PUBLIC_URL` in
-   `run.d/docker-compose.yml`. They are `attestation.preview.umbradb-tee.zkdojo.com` (the first site, the
-   attestation endpoint) and `preview.umbradb-tee.zkdojo.com` (the API). Both must resolve to the deployment's public
+   `run.d/docker-compose.yml`. They are `attestation.preview-tee.umbradb.com` (the first site, the
+   attestation endpoint) and `preview-tee.umbradb.com` (the API). Both must resolve to the deployment's public
    IP. For `azure_vault` TLS, the certificate must cover both. These files are measured: changing a hostname changes
    the root hash and needs a new deployment and registration.
 3. Check that the deployment's Warden trusts the pinned `base_os_image` release.
@@ -100,7 +102,7 @@ A new deployment's database starts from the umbradb host's newest preview snapsh
 
 1. `persist-init` creates `/mnt/persist/umbradb/snapshot`, owned by uid 10001.
 2. `app` runs the script while `done` is not there. It leaves a database that is not empty as it is. Otherwise it reads
-   `https://snapshots.umbradb.zkdojo.com/snapshots.json` and downloads the file through the measured egress proxy;
+   `https://snapshots.umbradb.com/snapshots.json` and downloads the file through the measured egress proxy;
    the index's links are signed and expire, so the file is not pinned. It decompresses the file as it arrives, checks
    the download's SHA-256 against the index's, and runs `umbradb restore`. The restore checks the chain's identity, the
    block at the snapshot's height and the ledger state root against the node.
